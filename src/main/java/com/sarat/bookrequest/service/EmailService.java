@@ -51,6 +51,40 @@ public class EmailService {
         }
     }
 
+    /**
+     * Synchronous test send for the admin "Send test email" button.
+     * Returns a human-readable result: success, not-configured, or the
+     * SMTP error (e.g. bad app password) so setup problems are visible
+     * in the UI instead of only in server logs.
+     */
+    public String sendTestEmail(String to) {
+        JavaMailSender sender = mailSenderProvider.getIfAvailable();
+        if (sender == null || fromAddress == null || fromAddress.isBlank()) {
+            return "Mail is not configured on the server "
+                    + "(MAIL_HOST / MAIL_FROM environment variables are missing).";
+        }
+        if (to == null || to.isBlank()) {
+            return "No recipient email address is available for the test.";
+        }
+        try {
+            SimpleMailMessage message = new SimpleMailMessage();
+            message.setFrom(fromAddress);
+            message.setTo(to);
+            message.setSubject("Pustakala Nestalu — test email");
+            message.setText("Namaste,\n\n"
+                    + "This is a test email from Pustakala Nestalu. "
+                    + "If you received it, email notifications (status changes, "
+                    + "admin notes, completions) are working.\n\n"
+                    + "— Pustakala Nestalu\n");
+            sender.send(message);
+            log.info("Test email sent to {}", to);
+            return "Test email sent to " + to + ". Check the inbox (and spam folder).";
+        } catch (Exception e) {
+            log.warn("Test email to {} failed: {}", to, e.getMessage());
+            return "Sending failed: " + e.getMessage();
+        }
+    }
+
     /** Notify the requester that the admin left a note on their book. */
     @Async
     public void sendNoteEmail(BookRequest request, String noteText) {
