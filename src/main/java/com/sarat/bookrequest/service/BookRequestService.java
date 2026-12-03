@@ -79,6 +79,10 @@ public class BookRequestService {
      * non-rejected request. Skipped when force is true ("add anyway").
      */
     private void checkDuplicate(Long userId, String bookTitle, Boolean force) {
+        checkDuplicate(userId, bookTitle, force, null);
+    }
+
+    private void checkDuplicate(Long userId, String bookTitle, Boolean force, Long excludeId) {
         if (Boolean.TRUE.equals(force)) {
             return;
         }
@@ -86,6 +90,7 @@ public class BookRequestService {
                 .findByUserIdAndBookTitleIgnoreCase(userId, bookTitle.trim()).stream()
                 .filter(r -> !r.isDeleted())
                 .filter(r -> r.getStatus() != RequestStatus.REJECTED)
+                .filter(r -> excludeId == null || !excludeId.equals(r.getId()))
                 .findFirst();
         if (existing.isPresent()) {
             BookRequest e = existing.get();
@@ -585,6 +590,51 @@ public class BookRequestService {
                 .toList();
     }
 
+    /** Edit the caller's own request — only while it is still New. */
+    @Transactional
+    public BookRequestResponse updateMyRequest(AppUser user, Long id,
+                                               CreateBookRequestRequest dto) {
+        BookRequest request = getRequest(id);
+        if (!request.getUser().getId().equals(user.getId()) || request.isDeleted()) {
+            throw new NotFoundException("Request not found.");
+        }
+        if (request.getStatus() != RequestStatus.NEW) {
+            throw new BadRequestException(
+                    "Only New requests can be edited. Please contact the admin for changes.");
+        }
+        if (dto.pagesRequested() != null && dto.pagesRequested() < 0) {
+            throw new BadRequestException("pagesRequested cannot be negative.");
+        }
+        checkDuplicate(user.getId(), dto.bookTitle(), dto.force(), id);
+        request.setPersonName(dto.personName().trim());
+        request.setEmail(dto.email().trim());
+        request.setBookTitle(dto.bookTitle().trim());
+        request.setPagesRequested(dto.pagesRequested());
+        request.setBookLink(dto.bookLink() == null || dto.bookLink().isBlank()
+                ? null : dto.bookLink().trim());
+        request.setNotes(dto.notes() == null || dto.notes().isBlank()
+                ? null : dto.notes().trim());
+        BookRequest saved = requestRepository.save(request);
+        logEvent(saved, "EDITED", "Details edited by user");
+        return BookRequestResponse.from(saved);
+    }
+
+    /** Cancel (soft-delete) the caller's own request — only while New. */
+    @Transactional
+    public void cancelMyRequest(AppUser user, Long id) {
+        BookRequest request = getRequest(id);
+        if (!request.getUser().getId().equals(user.getId()) || request.isDeleted()) {
+            throw new NotFoundException("Request not found.");
+        }
+        if (request.getStatus() != RequestStatus.NEW) {
+            throw new BadRequestException(
+                    "Only New requests can be cancelled. Please contact the admin.");
+        }
+        request.setDeleted(true);
+        BookRequest saved = requestRepository.save(request);
+        logEvent(saved, "DELETED", "Request cancelled by user");
+    }
+
     /** Recent meaningful updates across the caller's own requests. */
     @Transactional(readOnly = true)
     public List<UserUpdateResponse> myUpdates(AppUser user) {
@@ -659,6 +709,17 @@ public class BookRequestService {
             if (dto.priority() != null) {
                 request.setPriority(dto.priority());
             }
+            boolean dueChanged = dto.dueDate() != null
+                    && !dto.dueDate().equals(request.getDueDate());
+            if (dto.dueDate() != null) {
+                request.setDueDate(dto.dueDate());
+            }
+            boolean categoryChanged = dto.category() != null
+                    && !dto.category().trim().equals(
+                            request.getCategory() == null ? "" : request.getCategory());
+            if (dto.category() != null) {
+                request.setCategory(dto.category().isBlank() ? null : dto.category().trim());
+            }
             BookRequest saved = requestRepository.save(request);
             if (saved.getStatus() != oldStatus) {
                 logEvent(saved, "STATUS_CHANGED",
@@ -675,6 +736,15 @@ public class BookRequestService {
                 logEvent(saved, "PRIORITY_CHANGED",
                         "Bulk update — Priority: " + (oldPriority ? "Yes" : "No") + " → "
                                 + (saved.isPriority() ? "Yes" : "No"));
+            }
+            if (dueChanged) {
+                logEvent(saved, "EDITED",
+                        "Bulk update — Due date set to " + saved.getDueDate().toLocalDate());
+            }
+            if (categoryChanged) {
+                logEvent(saved, "EDITED",
+                        "Bulk update — Category: "
+                                + (saved.getCategory() == null ? "(cleared)" : saved.getCategory()));
             }
             if (!wasCompleted && saved.getStatus() == RequestStatus.COMPLETED) {
                 emailService.sendCompletionEmail(saved);

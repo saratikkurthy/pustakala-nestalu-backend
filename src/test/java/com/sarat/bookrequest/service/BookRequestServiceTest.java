@@ -520,7 +520,7 @@ class BookRequestServiceTest {
         when(requestRepository.findById(99L)).thenReturn(Optional.empty());
 
         var updated = requestService.bulkUpdate(new BulkUpdateRequest(
-                List.of(1L, 2L, 99L), RequestStatus.OCR, 50, true));
+                List.of(1L, 2L, 99L), RequestStatus.OCR, 50, true, null, null));
 
         assertEquals(2, updated.size());
         assertEquals("OCR", updated.get(0).status());
@@ -536,7 +536,7 @@ class BookRequestServiceTest {
         when(requestRepository.findById(1L)).thenReturn(Optional.of(a));
 
         var updated = requestService.bulkUpdate(new BulkUpdateRequest(
-                List.of(1L), RequestStatus.COMPLETED, null, null));
+                List.of(1L), RequestStatus.COMPLETED, null, null, null, null));
 
         assertEquals("COMPLETED", updated.get(0).status());
         assertEquals(300, updated.get(0).pagesDelivered());
@@ -767,6 +767,95 @@ class BookRequestServiceTest {
         assertEquals(2, d.categoryCounts().get(0).total());
         assertEquals(1, d.categoryCounts().get(0).completed());
         assertEquals("Other", d.categoryCounts().get(1).category());
+    }
+
+    @Test
+    void bulkUpdate_setsDueDateAndCategory() {
+        BookRequest a = sampleRequest(300);
+        BookRequest b = sampleRequest(100);
+        ReflectionTestUtils.setField(b, "id", 2L);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(a));
+        when(requestRepository.findById(2L)).thenReturn(Optional.of(b));
+        LocalDateTime due = LocalDateTime.of(2026, 12, 20, 0, 0);
+
+        requestService.bulkUpdate(new BulkUpdateRequest(
+                List.of(1L, 2L), null, null, null, due, "Upanishad"));
+
+        assertEquals(due, a.getDueDate());
+        assertEquals("Upanishad", a.getCategory());
+        assertEquals(due, b.getDueDate());
+        assertEquals("Upanishad", b.getCategory());
+    }
+
+    @Test
+    void bulkUpdate_blankCategoryClearsIt() {
+        BookRequest a = sampleRequest(300);
+        a.setCategory("Purana");
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(a));
+
+        requestService.bulkUpdate(new BulkUpdateRequest(
+                List.of(1L), null, null, null, null, "  "));
+
+        assertNull(a.getCategory());
+    }
+
+    @Test
+    void updateMyRequest_editsNewRequest() {
+        BookRequest request = sampleRequest(300);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+
+        var updated = requestService.updateMyRequest(user, 1L,
+                new CreateBookRequestRequest("Ram Kumar", "ram@example.com",
+                        "Gitagovinda — Revised", 350, null, "Updated note", null));
+
+        assertEquals("Gitagovinda — Revised", updated.bookTitle());
+        assertEquals(350, request.getPagesRequested());
+        assertEquals("Updated note", request.getNotes());
+    }
+
+    @Test
+    void updateMyRequest_nonNewRejected() {
+        BookRequest request = sampleRequest(300);
+        request.setStatus(RequestStatus.IN_PROGRESS);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+
+        assertThrows(BadRequestException.class, () -> requestService.updateMyRequest(
+                user, 1L, new CreateBookRequestRequest("Ram Kumar", "ram@example.com",
+                        "Gitagovinda", 300, null, null, null)));
+    }
+
+    @Test
+    void updateMyRequest_notOwnNotFound() {
+        BookRequest request = sampleRequest(300);
+        AppUser other = new AppUser("other", "Other User", "other@example.com", "hash", Role.USER);
+        ReflectionTestUtils.setField(other, "id", 99L);
+        request.setUser(other);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+
+        assertThrows(NotFoundException.class, () -> requestService.updateMyRequest(
+                user, 1L, new CreateBookRequestRequest("Ram Kumar", "ram@example.com",
+                        "Gitagovinda", 300, null, null, null)));
+    }
+
+    @Test
+    void cancelMyRequest_softDeletesNewRequest() {
+        BookRequest request = sampleRequest(300);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+
+        requestService.cancelMyRequest(user, 1L);
+
+        assertTrue(request.isDeleted());
+    }
+
+    @Test
+    void cancelMyRequest_nonNewRejected() {
+        BookRequest request = sampleRequest(300);
+        request.setStatus(RequestStatus.OCR);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+
+        assertThrows(BadRequestException.class,
+                () -> requestService.cancelMyRequest(user, 1L));
+        assertFalse(request.isDeleted());
     }
 
     @Test
