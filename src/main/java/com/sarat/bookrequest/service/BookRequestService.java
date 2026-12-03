@@ -7,14 +7,19 @@ import com.sarat.bookrequest.dto.BulkUpdateRequest;
 import com.sarat.bookrequest.dto.CreateBookRequestRequest;
 import com.sarat.bookrequest.dto.DashboardResponse;
 import com.sarat.bookrequest.dto.ImportResultResponse;
+import com.sarat.bookrequest.dto.RequestEventResponse;
+import com.sarat.bookrequest.dto.RequestSummaryResponse;
 import com.sarat.bookrequest.dto.UpdateBookRequestRequest;
 import com.sarat.bookrequest.exception.BadRequestException;
+import com.sarat.bookrequest.exception.ConflictException;
 import com.sarat.bookrequest.exception.NotFoundException;
 import com.sarat.bookrequest.model.AppUser;
 import com.sarat.bookrequest.model.BookRequest;
+import com.sarat.bookrequest.model.RequestEvent;
 import com.sarat.bookrequest.model.RequestStatus;
 import com.sarat.bookrequest.repository.AppUserRepository;
 import com.sarat.bookrequest.repository.BookRequestRepository;
+import com.sarat.bookrequest.repository.RequestEventRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -35,17 +40,57 @@ public class BookRequestService {
     private final BookRequestRepository requestRepository;
     private final AppUserRepository userRepository;
     private final EmailService emailService;
+    private final RequestEventRepository eventRepository;
 
     public BookRequestService(BookRequestRepository requestRepository,
                               AppUserRepository userRepository,
-                              EmailService emailService) {
+                              EmailService emailService,
+                              RequestEventRepository eventRepository) {
         this.requestRepository = requestRepository;
         this.userRepository = userRepository;
         this.emailService = emailService;
+        this.eventRepository = eventRepository;
+    }
+
+    private void logEvent(BookRequest request, String type, String description) {
+        eventRepository.save(new RequestEvent(
+                request.getId(), request.getBookTitle(), type, description));
+    }
+
+    private static String label(RequestStatus status) {
+        return switch (status) {
+            case NEW -> "New";
+            case IN_PROGRESS -> "In Progress";
+            case OCR -> "OCR";
+            case REJECTED -> "Rejected";
+            case COMPLETED -> "Completed";
+        };
+    }
+
+    /**
+     * Duplicate guard: same user + same title (case-insensitive) on a
+     * non-rejected request. Skipped when force is true ("add anyway").
+     */
+    private void checkDuplicate(Long userId, String bookTitle, Boolean force) {
+        if (Boolean.TRUE.equals(force)) {
+            return;
+        }
+        var existing = requestRepository
+                .findByUserIdAndBookTitleIgnoreCase(userId, bookTitle.trim()).stream()
+                .filter(r -> r.getStatus() != RequestStatus.REJECTED)
+                .findFirst();
+        if (existing.isPresent()) {
+            BookRequest e = existing.get();
+            throw new ConflictException("A request for '" + e.getBookTitle()
+                    + "' already exists for this user (status: " + label(e.getStatus())
+                    + ", requested " + e.getRequestDate().toLocalDate()
+                    + "). Submit again to add it anyway.");
+        }
     }
 
     @Transactional
     public BookRequestResponse createRequest(AppUser user, CreateBookRequestRequest dto) {
+        checkDuplicate(user.getId(), dto.bookTitle(), dto.force());
         BookRequest request = new BookRequest(
                 user,
                 dto.personName(),
@@ -54,7 +99,9 @@ public class BookRequestService {
                 dto.pagesRequested(),
                 dto.bookLink(),
                 dto.notes());
-        return BookRequestResponse.from(requestRepository.save(request));
+        BookRequest saved = requestRepository.save(request);
+        logEvent(saved, "CREATED", "Request created by " + user.getDisplayName());
+        return BookRequestResponse.from(saved);
     }
 
     /** Only the caller's own requests, newest first. */
@@ -84,6 +131,7 @@ public class BookRequestService {
     public AdminBookRequestResponse adminCreateRequest(AdminCreateBookRequestRequest dto) {
         AppUser user = userRepository.findById(dto.userId())
                 .orElseThrow(() -> new NotFoundException("User not found."));
+        checkDuplicate(user.getId(), dto.bookTitle(), dto.force());
         int delivered = dto.pagesDelivered() == null ? 0 : dto.pagesDelivered();
         // Delivered pages may be more or less than requested (actual book
         // size can differ from the estimate) — no upper-bound check.
@@ -112,7 +160,12 @@ public class BookRequestService {
         if (dto.priority() != null) {
             request.setPriority(dto.priority());
         }
-        return AdminBookRequestResponse.from(requestRepository.save(request));
+        if (dto.dueDate() != null) {
+            request.setDueDate(dto.dueDate().atStartOfDay());
+        }
+        BookRequest saved = requestRepository.save(request);
+        logEvent(saved, "CREATED", "Request added by admin for " + user.getDisplayName());
+        return AdminBookRequestResponse.from(saved);
     }
 
     /**
@@ -127,7 +180,11 @@ public class BookRequestService {
                     "Only a completed request can have a completed date. Mark it Completed first.");
         }
         request.setCompletedDate(completedDate == null ? null : completedDate.atStartOfDay());
-        return AdminBookRequestResponse.from(requestRepository.save(request));
+        BookRequest saved = requestRepository.save(request);
+        logEvent(saved, "EDITED", completedDate == null
+                ? "Completed date cleared"
+                : "Completed date set to " + completedDate);
+        return AdminBookRequestResponse.from(saved);
     }
 
     /** Admin dashboard: progress counts, page totals, per-user summary,
@@ -217,6 +274,20 @@ public class BookRequestService {
                 .map(AdminBookRequestResponse::from)
                 .toList();
 
+        // Overdue: open requests past their due date, most overdue first.
+        LocalDateTime now = LocalDateTime.now();
+        List<BookRequest> overdue = all.stream()
+                .filter(r -> r.getDueDate() != null
+                        && r.getDueDate().isBefore(now)
+                        && r.getStatus() != RequestStatus.COMPLETED
+                        && r.getStatus() != RequestStatus.REJECTED)
+                .sorted(java.util.Comparator.comparing(BookRequest::getDueDate))
+                .toList();
+        List<AdminBookRequestResponse> overdueRequests = overdue.stream()
+                .limit(8)
+                .map(AdminBookRequestResponse::from)
+                .toList();
+
         List<AdminBookRequestResponse> recent = requestRepository
                 .findTop8ByOrderByCreatedAtDesc().stream()
                 .map(AdminBookRequestResponse::from)
@@ -241,7 +312,9 @@ public class BookRequestService {
                 monthlyPages,
                 avgCompletionDays,
                 pendingPages,
-                oldestPending);
+                oldestPending,
+                overdue.size(),
+                overdueRequests);
     }
 
     private long countStatus(List<BookRequest> requests, RequestStatus status) {
@@ -260,6 +333,9 @@ public class BookRequestService {
     public AdminBookRequestResponse updateRequest(Long id, UpdateBookRequestRequest dto) {
         BookRequest request = getRequest(id);
         boolean wasCompleted = request.getStatus() == RequestStatus.COMPLETED;
+        RequestStatus oldStatus = request.getStatus();
+        int oldPages = request.getPagesDelivered();
+        boolean oldPriority = request.isPriority();
         request.setPersonName(dto.personName());
         request.setEmail(dto.email());
         request.setBookTitle(dto.bookTitle());
@@ -288,7 +364,28 @@ public class BookRequestService {
         if (dto.priority() != null) {
             request.setPriority(dto.priority());
         }
+        request.setDueDate(dto.dueDate() == null ? null : dto.dueDate().atStartOfDay());
         BookRequest saved = requestRepository.save(request);
+        boolean logged = false;
+        if (status != oldStatus) {
+            logEvent(saved, "STATUS_CHANGED",
+                    "Status: " + label(oldStatus) + " → " + label(status));
+            logged = true;
+        }
+        if (saved.getPagesDelivered() != oldPages) {
+            logEvent(saved, "PAGES_UPDATED",
+                    "Pages delivered: " + oldPages + " → " + saved.getPagesDelivered());
+            logged = true;
+        }
+        if (saved.isPriority() != oldPriority) {
+            logEvent(saved, "PRIORITY_CHANGED",
+                    "Priority: " + (oldPriority ? "Yes" : "No") + " → "
+                            + (saved.isPriority() ? "Yes" : "No"));
+            logged = true;
+        }
+        if (!logged) {
+            logEvent(saved, "EDITED", "Details edited");
+        }
         if (!wasCompleted && status == RequestStatus.COMPLETED) {
             emailService.sendCompletionEmail(saved);
         }
@@ -299,6 +396,7 @@ public class BookRequestService {
     public AdminBookRequestResponse updateStatus(Long id, RequestStatus newStatus) {
         BookRequest request = getRequest(id);
         boolean wasCompleted = request.getStatus() == RequestStatus.COMPLETED;
+        RequestStatus oldStatus = request.getStatus();
         if (newStatus == RequestStatus.COMPLETED) {
             if (request.getStatus() != RequestStatus.COMPLETED) {
                 request.setCompletedDate(LocalDateTime.now());
@@ -313,6 +411,10 @@ public class BookRequestService {
         }
         request.setStatus(newStatus);
         BookRequest saved = requestRepository.save(request);
+        if (newStatus != oldStatus) {
+            logEvent(saved, "STATUS_CHANGED",
+                    "Status: " + label(oldStatus) + " → " + label(newStatus));
+        }
         if (!wasCompleted && newStatus == RequestStatus.COMPLETED) {
             emailService.sendCompletionEmail(saved);
         }
@@ -322,15 +424,49 @@ public class BookRequestService {
     @Transactional
     public AdminBookRequestResponse updatePriority(Long id, boolean priority) {
         BookRequest request = getRequest(id);
+        boolean old = request.isPriority();
         request.setPriority(priority);
-        return AdminBookRequestResponse.from(requestRepository.save(request));
+        BookRequest saved = requestRepository.save(request);
+        if (old != priority) {
+            logEvent(saved, "PRIORITY_CHANGED",
+                    "Priority: " + (old ? "Yes" : "No") + " → " + (priority ? "Yes" : "No"));
+        }
+        return AdminBookRequestResponse.from(saved);
     }
 
     /** Admin deletes a request (e.g. a duplicate entry). */
     @Transactional
     public void deleteRequest(Long id) {
         BookRequest request = getRequest(id);
+        logEvent(request, "DELETED", "Request deleted by admin");
         requestRepository.delete(request);
+    }
+
+    /** Activity history of one request, newest first. */
+    @Transactional(readOnly = true)
+    public List<RequestEventResponse> history(Long id) {
+        getRequest(id); // 404 if the request does not exist
+        return eventRepository.findByRequestIdOrderByCreatedAtDesc(id).stream()
+                .map(RequestEventResponse::from)
+                .toList();
+    }
+
+    /** Overall counts for the user home summary (no personal details). */
+    @Transactional(readOnly = true)
+    public RequestSummaryResponse summary() {
+        List<BookRequest> all = requestRepository.findAll();
+        long pagesRequested = all.stream()
+                .mapToLong(r -> r.getPagesRequested() == null ? 0 : r.getPagesRequested()).sum();
+        long pagesDelivered = all.stream().mapToLong(BookRequest::getPagesDelivered).sum();
+        return new RequestSummaryResponse(
+                all.size(),
+                requestRepository.countByStatus(RequestStatus.NEW),
+                requestRepository.countByStatus(RequestStatus.IN_PROGRESS),
+                requestRepository.countByStatus(RequestStatus.OCR),
+                requestRepository.countByStatus(RequestStatus.COMPLETED),
+                requestRepository.countByStatus(RequestStatus.REJECTED),
+                pagesRequested,
+                pagesDelivered);
     }
 
     /**
@@ -348,6 +484,9 @@ public class BookRequestService {
             }
             BookRequest request = found.get();
             boolean wasCompleted = request.getStatus() == RequestStatus.COMPLETED;
+            RequestStatus oldStatus = request.getStatus();
+            int oldPages = request.getPagesDelivered();
+            boolean oldPriority = request.isPriority();
             if (dto.status() != null) {
                 if (dto.status() == RequestStatus.COMPLETED) {
                     if (!wasCompleted) {
@@ -368,6 +507,19 @@ public class BookRequestService {
                 request.setPriority(dto.priority());
             }
             BookRequest saved = requestRepository.save(request);
+            if (saved.getStatus() != oldStatus) {
+                logEvent(saved, "STATUS_CHANGED",
+                        "Bulk update — Status: " + label(oldStatus) + " → " + label(saved.getStatus()));
+            }
+            if (saved.getPagesDelivered() != oldPages) {
+                logEvent(saved, "PAGES_UPDATED",
+                        "Bulk update — Pages delivered: " + oldPages + " → " + saved.getPagesDelivered());
+            }
+            if (saved.isPriority() != oldPriority) {
+                logEvent(saved, "PRIORITY_CHANGED",
+                        "Bulk update — Priority: " + (oldPriority ? "Yes" : "No") + " → "
+                                + (saved.isPriority() ? "Yes" : "No"));
+            }
             if (!wasCompleted && saved.getStatus() == RequestStatus.COMPLETED) {
                 emailService.sendCompletionEmail(saved);
             }
@@ -382,9 +534,15 @@ public class BookRequestService {
         if (pagesDelivered < 0) {
             throw new BadRequestException("pagesDelivered cannot be negative.");
         }
+        int oldPages = request.getPagesDelivered();
         // No upper bound: delivered pages can exceed the requested estimate.
         request.setPagesDelivered(pagesDelivered);
-        return AdminBookRequestResponse.from(requestRepository.save(request));
+        BookRequest saved = requestRepository.save(request);
+        if (pagesDelivered != oldPages) {
+            logEvent(saved, "PAGES_UPDATED",
+                    "Pages delivered: " + oldPages + " → " + pagesDelivered);
+        }
+        return AdminBookRequestResponse.from(saved);
     }
 
     /**
@@ -434,6 +592,13 @@ public class BookRequestService {
         if (bookTitle == null || bookTitle.isBlank()) {
             throw new BadRequestException("bookTitle is required.");
         }
+        boolean duplicate = requestRepository
+                .findByUserIdAndBookTitleIgnoreCase(user.getId(), bookTitle.trim()).stream()
+                .anyMatch(r -> r.getStatus() != RequestStatus.REJECTED);
+        if (duplicate) {
+            throw new BadRequestException(
+                    "Duplicate: '" + bookTitle.trim() + "' already exists for this user.");
+        }
         String personName = value(row, columns, "personname");
         if (personName == null || personName.isBlank()) {
             personName = user.getDisplayName();
@@ -480,7 +645,12 @@ public class BookRequestService {
                     ? completedDate.atStartOfDay()
                     : request.getRequestDate());
         }
-        requestRepository.save(request);
+        LocalDate dueDate = parseDate(value(row, columns, "duedate"));
+        if (dueDate != null) {
+            request.setDueDate(dueDate.atStartOfDay());
+        }
+        BookRequest saved = requestRepository.save(request);
+        logEvent(saved, "CREATED", "Request imported from CSV for " + user.getDisplayName());
     }
 
     private Map<String, Integer> mapHeader(List<String> header) {

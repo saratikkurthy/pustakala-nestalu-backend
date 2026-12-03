@@ -29,6 +29,28 @@ public class EmailService {
         this.fromAddress = fromAddress;
     }
 
+    /** Generic plain-text email; silently skipped when mail is not configured. */
+    @Async
+    public void sendEmail(String to, String subject, String body) {
+        try {
+            JavaMailSender sender = mailSenderProvider.getIfAvailable();
+            if (sender == null || fromAddress == null || fromAddress.isBlank()
+                    || to == null || to.isBlank()) {
+                log.info("Mail not configured; skipping email '{}' to {}", subject, to);
+                return;
+            }
+            SimpleMailMessage message = new SimpleMailMessage();
+            message.setFrom(fromAddress);
+            message.setTo(to);
+            message.setSubject(subject);
+            message.setText(body);
+            sender.send(message);
+            log.info("Email '{}' sent to {}", subject, to);
+        } catch (Exception e) {
+            log.warn("Could not send email '{}' to {}: {}", subject, to, e.getMessage());
+        }
+    }
+
     @Async
     public void sendCompletionEmail(BookRequest request) {
         try {

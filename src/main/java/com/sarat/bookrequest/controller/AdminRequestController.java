@@ -7,6 +7,7 @@ import com.sarat.bookrequest.dto.CompletedDateRequest;
 import com.sarat.bookrequest.dto.ImportResultResponse;
 import com.sarat.bookrequest.dto.PagesDeliveredRequest;
 import com.sarat.bookrequest.dto.PriorityRequest;
+import com.sarat.bookrequest.dto.RequestEventResponse;
 import com.sarat.bookrequest.dto.StatusRequest;
 import com.sarat.bookrequest.dto.UpdateBookRequestRequest;
 import com.sarat.bookrequest.service.BookRequestService;
@@ -99,5 +100,11 @@ public class AdminRequestController {
     public ResponseEntity<Void> deleteRequest(@PathVariable Long id) {
         requestService.deleteRequest(id);
         return ResponseEntity.noContent().build();
+    }
+
+    /** Activity history of one request, newest first. */
+    @GetMapping("/{id}/history")
+    public ResponseEntity<List<RequestEventResponse>> history(@PathVariable Long id) {
+        return ResponseEntity.ok(requestService.history(id));
     }
 }

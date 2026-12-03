@@ -23,7 +23,9 @@ public record DashboardResponse(
         List<MonthPages> monthlyPages,
         Double avgCompletionDays,
         long pendingPages,
-        List<AdminBookRequestResponse> oldestPending
+        List<AdminBookRequestResponse> oldestPending,
+        long overdueCount,
+        List<AdminBookRequestResponse> overdueRequests
 ) {
     /** One row of the per-user progress table. */
     public record UserSummary(

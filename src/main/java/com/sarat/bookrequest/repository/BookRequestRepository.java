@@ -23,6 +23,9 @@ public interface BookRequestRepository extends JpaRepository<BookRequest, Long> 
     /** Admin work queue with priority requests pinned first. */
     List<BookRequest> findAllByOrderByPriorityDescRequestDateAscCreatedAtAsc();
 
+    /** Duplicate check: same user + same title (case-insensitive). */
+    List<BookRequest> findByUserIdAndBookTitleIgnoreCase(Long userId, String bookTitle);
+
     /** A user's own requests: newest first. */
     List<BookRequest> findByUserIdOrderByCreatedAtDesc(Long userId);
 }

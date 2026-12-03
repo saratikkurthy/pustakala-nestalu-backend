@@ -30,6 +30,8 @@ public record AdminCreateBookRequestRequest(
         LocalDate requestDate,
         RequestStatus status,
         LocalDate completedDate,
-        Boolean priority
+        Boolean priority,
+        LocalDate dueDate,
+        Boolean force
 ) {
 }

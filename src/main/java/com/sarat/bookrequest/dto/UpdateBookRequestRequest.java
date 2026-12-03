@@ -23,6 +23,7 @@ public record UpdateBookRequestRequest(
         LocalDate requestDate,
         RequestStatus status,
         LocalDate completedDate,
-        Boolean priority
+        Boolean priority,
+        LocalDate dueDate
 ) {
 }

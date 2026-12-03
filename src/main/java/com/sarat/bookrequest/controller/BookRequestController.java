@@ -2,6 +2,7 @@ package com.sarat.bookrequest.controller;
 
 import com.sarat.bookrequest.dto.BookRequestResponse;
 import com.sarat.bookrequest.dto.CreateBookRequestRequest;
+import com.sarat.bookrequest.dto.RequestSummaryResponse;
 import com.sarat.bookrequest.model.AppUser;
 import com.sarat.bookrequest.service.AuthService;
 import com.sarat.bookrequest.service.BookRequestService;
@@ -44,5 +45,11 @@ public class BookRequestController {
     public ResponseEntity<List<BookRequestResponse>> myRequests(Authentication authentication) {
         AppUser user = authService.getUserByLoginId(authentication.getName());
         return ResponseEntity.ok(requestService.myRequests(user));
+    }
+
+    /** Overall request counts (summary only, no other users' details). */
+    @GetMapping("/summary")
+    public ResponseEntity<RequestSummaryResponse> summary() {
+        return ResponseEntity.ok(requestService.summary());
     }
 }
