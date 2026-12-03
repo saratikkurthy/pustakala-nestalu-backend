@@ -6,6 +6,7 @@ import com.sarat.bookrequest.dto.BookRequestResponse;
 import com.sarat.bookrequest.dto.CreateBookRequestRequest;
 import com.sarat.bookrequest.dto.DashboardResponse;
 import com.sarat.bookrequest.dto.ImportResultResponse;
+import com.sarat.bookrequest.dto.UpdateBookRequestRequest;
 import com.sarat.bookrequest.exception.BadRequestException;
 import com.sarat.bookrequest.exception.NotFoundException;
 import com.sarat.bookrequest.model.AppUser;
@@ -197,6 +198,45 @@ public class BookRequestService {
 
     private long countStatus(List<BookRequest> requests, RequestStatus status) {
         return requests.stream().filter(r -> r.getStatus() == status).count();
+    }
+
+    /**
+     * Admin edits an existing request (full update of editable fields:
+     * person, email, title, pages, link, notes, request date, status,
+     * completed date). Completed-date rules: only COMPLETED requests
+     * carry one; when completing without an explicit date, keep the
+     * existing date or use now. When completing without an explicit
+     * pagesDelivered, delivered defaults to the requested pages.
+     */
+    @Transactional
+    public AdminBookRequestResponse updateRequest(Long id, UpdateBookRequestRequest dto) {
+        BookRequest request = getRequest(id);
+        request.setPersonName(dto.personName());
+        request.setEmail(dto.email());
+        request.setBookTitle(dto.bookTitle());
+        request.setPagesRequested(dto.pagesRequested());
+        request.setBookLink(dto.bookLink());
+        request.setNotes(dto.notes());
+        if (dto.requestDate() != null) {
+            request.setRequestDate(dto.requestDate().atStartOfDay());
+        }
+        RequestStatus status = dto.status() == null ? request.getStatus() : dto.status();
+        request.setStatus(status);
+        if (dto.pagesDelivered() != null) {
+            request.setPagesDelivered(dto.pagesDelivered());
+        } else if (status == RequestStatus.COMPLETED && dto.pagesRequested() != null) {
+            request.setPagesDelivered(dto.pagesRequested());
+        }
+        if (status == RequestStatus.COMPLETED) {
+            if (dto.completedDate() != null) {
+                request.setCompletedDate(dto.completedDate().atStartOfDay());
+            } else if (request.getCompletedDate() == null) {
+                request.setCompletedDate(LocalDateTime.now());
+            }
+        } else {
+            request.setCompletedDate(null);
+        }
+        return AdminBookRequestResponse.from(requestRepository.save(request));
     }
 
     @Transactional

@@ -4,6 +4,7 @@ import com.sarat.bookrequest.dto.AdminBookRequestResponse;
 import com.sarat.bookrequest.dto.AdminCreateBookRequestRequest;
 import com.sarat.bookrequest.dto.BookRequestResponse;
 import com.sarat.bookrequest.dto.CreateBookRequestRequest;
+import com.sarat.bookrequest.dto.UpdateBookRequestRequest;
 import com.sarat.bookrequest.exception.BadRequestException;
 import com.sarat.bookrequest.exception.NotFoundException;
 import com.sarat.bookrequest.model.AppUser;
@@ -387,6 +388,67 @@ class BookRequestServiceTest {
         verify(requestRepository).save(captor.capture());
         assertEquals(java.time.LocalDate.of(2026, 11, 5),
                 captor.getValue().getCompletedDate().toLocalDate());
+    }
+
+    @Test
+    void updateRequest_fullEdit_updatesAllFields() {
+        BookRequest request = sampleRequest(300);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+
+        AdminBookRequestResponse response = requestService.updateRequest(1L,
+                new UpdateBookRequestRequest("Ram Kumar", "ram@example.com",
+                        "Gitagovinda Vol 2", 350, 200, "https://example.com/v2",
+                        "Updated notes", java.time.LocalDate.of(2026, 11, 1),
+                        RequestStatus.IN_PROGRESS, null));
+
+        assertEquals("Gitagovinda Vol 2", response.bookTitle());
+        assertEquals(350, response.pagesRequested());
+        assertEquals(200, response.pagesDelivered());
+        assertEquals(java.time.LocalDate.of(2026, 11, 1),
+                response.requestDate().toLocalDate());
+        assertEquals("IN_PROGRESS", response.status());
+        assertNull(response.completedDate());
+    }
+
+    @Test
+    void updateRequest_toCompleted_setsCompletedDateAndAutoFillsPages() {
+        BookRequest request = sampleRequest(300);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+
+        AdminBookRequestResponse response = requestService.updateRequest(1L,
+                new UpdateBookRequestRequest("Ram Kumar", "ram@example.com",
+                        "Gitagovinda", 300, null, null, null, null,
+                        RequestStatus.COMPLETED, java.time.LocalDate.of(2026, 12, 1)));
+
+        assertEquals("COMPLETED", response.status());
+        assertEquals(300, response.pagesDelivered());
+        assertEquals(java.time.LocalDate.of(2026, 12, 1),
+                response.completedDate().toLocalDate());
+    }
+
+    @Test
+    void updateRequest_awayFromCompleted_clearsCompletedDate() {
+        BookRequest request = sampleRequest(300);
+        request.setStatus(RequestStatus.COMPLETED);
+        request.setCompletedDate(LocalDateTime.now());
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+
+        AdminBookRequestResponse response = requestService.updateRequest(1L,
+                new UpdateBookRequestRequest("Ram Kumar", "ram@example.com",
+                        "Gitagovinda", 300, 150, null, null, null,
+                        RequestStatus.IN_PROGRESS, null));
+
+        assertEquals("IN_PROGRESS", response.status());
+        assertNull(response.completedDate());
+    }
+
+    @Test
+    void updateRequest_unknownId_throwsNotFound() {
+        when(requestRepository.findById(99L)).thenReturn(Optional.empty());
+
+        assertThrows(NotFoundException.class, () -> requestService.updateRequest(99L,
+                new UpdateBookRequestRequest("Ram Kumar", "ram@example.com",
+                        "Gitagovinda", 300, null, null, null, null, null, null)));
     }
 
     @Test

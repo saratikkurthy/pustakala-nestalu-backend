@@ -118,6 +118,30 @@ public class BookRequest {
         return bookTitle;
     }
 
+    public void setPersonName(String personName) {
+        this.personName = personName;
+    }
+
+    public void setEmail(String email) {
+        this.email = email;
+    }
+
+    public void setBookTitle(String bookTitle) {
+        this.bookTitle = bookTitle;
+    }
+
+    public void setPagesRequested(Integer pagesRequested) {
+        this.pagesRequested = pagesRequested;
+    }
+
+    public void setBookLink(String bookLink) {
+        this.bookLink = bookLink;
+    }
+
+    public void setNotes(String notes) {
+        this.notes = notes;
+    }
+
     public LocalDateTime getRequestDate() {
         return requestDate;
     }

@@ -6,6 +6,7 @@ import com.sarat.bookrequest.dto.CompletedDateRequest;
 import com.sarat.bookrequest.dto.ImportResultResponse;
 import com.sarat.bookrequest.dto.PagesDeliveredRequest;
 import com.sarat.bookrequest.dto.StatusRequest;
+import com.sarat.bookrequest.dto.UpdateBookRequestRequest;
 import com.sarat.bookrequest.service.BookRequestService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
@@ -14,6 +15,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -49,6 +51,13 @@ public class AdminRequestController {
     @PostMapping(value = "/import", consumes = {"text/csv", "text/plain"})
     public ResponseEntity<ImportResultResponse> importRequests(@RequestBody String csv) {
         return ResponseEntity.ok(requestService.importRequests(csv));
+    }
+
+    /** Edit an existing request (full update of editable fields). */
+    @PutMapping("/{id}")
+    public ResponseEntity<AdminBookRequestResponse> updateRequest(
+            @PathVariable Long id, @Valid @RequestBody UpdateBookRequestRequest request) {
+        return ResponseEntity.ok(requestService.updateRequest(id, request));
     }
 
     @PatchMapping("/{id}/status")
