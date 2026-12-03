@@ -13,6 +13,9 @@ public interface BookRequestRepository extends JpaRepository<BookRequest, Long> 
     /** Most recently created requests (dashboard "recent" list). */
     List<BookRequest> findTop8ByOrderByCreatedAtDesc();
 
+    /** Completed requests whose delivered pages were never filled in. */
+    List<BookRequest> findByStatusAndPagesDelivered(RequestStatus status, int pagesDelivered);
+
     /** Admin work queue: oldest first (by request date, so backfilled
      *  entries with original dates slot into chronological order). */
     List<BookRequest> findAllByOrderByRequestDateAscCreatedAtAsc();
