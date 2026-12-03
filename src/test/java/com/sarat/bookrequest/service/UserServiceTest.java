@@ -128,4 +128,29 @@ class UserServiceTest {
         assertEquals("ram", users.get(0).loginId());
         assertEquals("sita", users.get(1).loginId());
     }
+
+    @Test
+    void importUsers_createsValidRowsAndReportsBadOnes() {
+        when(passwordEncoder.encode(anyString()))
+                .thenAnswer(inv -> "encoded:" + inv.getArgument(0));
+        when(userRepository.existsByLoginId("ram")).thenReturn(false);
+        when(userRepository.existsByLoginId("sita")).thenReturn(true); // duplicate
+
+        String csv = "loginId,displayName,email,defaultPassword\n"
+                + "ram,Ram Kumar,ram@example.com,pass1234\n"
+                + "sita,Sita Devi,sita@example.com,pass1234\n"
+                + "bad,Bad Email,not-an-email,pass1234\n";
+
+        var result = userService.importUsers(csv);
+
+        assertEquals(1, result.imported());
+        assertEquals(2, result.failed());
+        verify(userRepository).save(any(AppUser.class));
+    }
+
+    @Test
+    void importUsers_missingHeader_throwsBadRequest() {
+        assertThrows(BadRequestException.class,
+                () -> userService.importUsers("loginId,displayName\nram,Ram\n"));
+    }
 }

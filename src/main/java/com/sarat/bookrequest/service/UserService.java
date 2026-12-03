@@ -1,6 +1,7 @@
 package com.sarat.bookrequest.service;
 
 import com.sarat.bookrequest.dto.CreateUserRequest;
+import com.sarat.bookrequest.dto.ImportResultResponse;
 import com.sarat.bookrequest.dto.UserResponse;
 import com.sarat.bookrequest.exception.BadRequestException;
 import com.sarat.bookrequest.exception.ConflictException;
@@ -12,7 +13,10 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 @Service
 public class UserService {
@@ -40,6 +44,95 @@ public class UserService {
         user.setEnabled(true);
         user.setMustChangePassword(true);
         return UserResponse.from(userRepository.save(user));
+    }
+
+    /**
+     * Bulk-create users from CSV text. Header row required with columns:
+     * loginId, displayName, email, defaultPassword (role optional:
+     * USER or ADMIN, default USER). Valid rows are created even if
+     * others fail; failures are reported per row (header is line 1).
+     * New users must change their password at first login.
+     */
+    @Transactional
+    public ImportResultResponse importUsers(String csv) {
+        List<List<String>> rows = CsvParser.parse(csv);
+        if (rows.isEmpty()) {
+            throw new BadRequestException("CSV file is empty.");
+        }
+        Map<String, Integer> columns = new HashMap<>();
+        List<String> header = rows.get(0);
+        for (int i = 0; i < header.size(); i++) {
+            columns.putIfAbsent(
+                    header.get(i).trim().toLowerCase().replaceAll("[\\s_]+", ""), i);
+        }
+        for (String required : List.of("loginid", "displayname", "email", "defaultpassword")) {
+            if (!columns.containsKey(required)) {
+                throw new BadRequestException(
+                        "CSV header must include loginId, displayName, email and defaultPassword columns.");
+            }
+        }
+        int imported = 0;
+        List<ImportResultResponse.ImportRowError> errors = new ArrayList<>();
+        for (int r = 1; r < rows.size(); r++) {
+            int line = r + 1;
+            try {
+                importUserRow(rows.get(r), columns);
+                imported++;
+            } catch (BadRequestException | ConflictException e) {
+                errors.add(new ImportResultResponse.ImportRowError(line, e.getMessage()));
+            }
+        }
+        return new ImportResultResponse(imported, errors.size(), errors);
+    }
+
+    private void importUserRow(List<String> row, Map<String, Integer> columns) {
+        String loginId = cell(row, columns, "loginid");
+        String displayName = cell(row, columns, "displayname");
+        String email = cell(row, columns, "email");
+        String defaultPassword = cell(row, columns, "defaultpassword");
+        String roleText = cell(row, columns, "role");
+        if (loginId == null || loginId.isBlank()) {
+            throw new BadRequestException("loginId is required.");
+        }
+        if (displayName == null || displayName.isBlank()) {
+            throw new BadRequestException("displayName is required.");
+        }
+        if (email == null || !email.contains("@")) {
+            throw new BadRequestException("email '" + email + "' is not valid.");
+        }
+        if (defaultPassword == null || defaultPassword.isBlank()) {
+            throw new BadRequestException("defaultPassword is required.");
+        }
+        Role role = Role.USER;
+        if (roleText != null && !roleText.isBlank()) {
+            try {
+                role = Role.valueOf(roleText.trim().toUpperCase());
+            } catch (IllegalArgumentException e) {
+                throw new BadRequestException(
+                        "role '" + roleText.trim() + "' is not valid (use USER or ADMIN).");
+            }
+        }
+        if (userRepository.existsByLoginId(loginId.trim())) {
+            throw new ConflictException(
+                    "A user with login ID '" + loginId.trim() + "' already exists.");
+        }
+        AppUser user = new AppUser(
+                loginId.trim(),
+                displayName.trim(),
+                email.trim(),
+                passwordEncoder.encode(defaultPassword),
+                role);
+        user.setEnabled(true);
+        user.setMustChangePassword(true);
+        userRepository.save(user);
+    }
+
+    private String cell(List<String> row, Map<String, Integer> columns, String key) {
+        Integer idx = columns.get(key);
+        if (idx == null || idx >= row.size()) {
+            return null;
+        }
+        return row.get(idx);
     }
 
     @Transactional(readOnly = true)

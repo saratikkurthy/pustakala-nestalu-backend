@@ -2,6 +2,7 @@ package com.sarat.bookrequest.controller;
 
 import com.sarat.bookrequest.dto.CreateUserRequest;
 import com.sarat.bookrequest.dto.EnabledRequest;
+import com.sarat.bookrequest.dto.ImportResultResponse;
 import com.sarat.bookrequest.dto.ResetPasswordRequest;
 import com.sarat.bookrequest.dto.UserResponse;
 import com.sarat.bookrequest.service.UserService;
@@ -32,6 +33,12 @@ public class AdminUserController {
     @PostMapping
     public ResponseEntity<UserResponse> createUser(@Valid @RequestBody CreateUserRequest request) {
         return ResponseEntity.status(HttpStatus.CREATED).body(userService.createUser(request));
+    }
+
+    /** Bulk-create users from CSV text (admin initial setup). */
+    @PostMapping(value = "/import", consumes = {"text/csv", "text/plain"})
+    public ResponseEntity<ImportResultResponse> importUsers(@RequestBody String csv) {
+        return ResponseEntity.ok(userService.importUsers(csv));
     }
 
     @GetMapping

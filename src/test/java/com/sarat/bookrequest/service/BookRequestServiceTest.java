@@ -54,6 +54,9 @@ class BookRequestServiceTest {
     @Mock
     private com.sarat.bookrequest.repository.RequestEventRepository eventRepository;
 
+    @Mock
+    private com.sarat.bookrequest.repository.RequestNoteRepository noteRepository;
+
     @InjectMocks
     private BookRequestService requestService;
 
@@ -98,15 +101,15 @@ class BookRequestServiceTest {
     }
 
     @Test
-    void allRequests_usesOldestFirstQueue() {
-        when(requestRepository.findAllByOrderByRequestDateAscCreatedAtAsc())
+    void allRequests_usesPriorityFirstQueue() {
+        when(requestRepository.findAllByOrderByPriorityDescRequestDateAscCreatedAtAsc())
                 .thenReturn(List.of(sampleRequest(10), sampleRequest(20)));
 
         List<AdminBookRequestResponse> result = requestService.allRequests();
 
         assertEquals(2, result.size());
         assertEquals("ram", result.get(0).requesterLoginId());
-        verify(requestRepository).findAllByOrderByRequestDateAscCreatedAtAsc();
+        verify(requestRepository).findAllByOrderByPriorityDescRequestDateAscCreatedAtAsc();
     }
 
     @Test
@@ -615,6 +618,52 @@ class BookRequestServiceTest {
         assertEquals(1, s.completed());
         assertEquals(400, s.totalPagesRequested());
         assertEquals(100, s.totalPagesDelivered());
+    }
+
+    @Test
+    void addNote_savesAndLogsEvent() {
+        BookRequest request = sampleRequest(300);
+        ReflectionTestUtils.setField(request, "id", 1L);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+        when(noteRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        var note = requestService.addNote(1L, "Admin", "OCR started today");
+
+        assertEquals("OCR started today", note.text());
+        assertEquals("Admin", note.authorName());
+        verify(eventRepository).save(any());
+    }
+
+    @Test
+    void myNotes_otherUsersRequest_throwsNotFound() {
+        BookRequest request = sampleRequest(300);
+        AppUser other = new AppUser("other", "Other", "o@example.com", "hash", Role.USER);
+        ReflectionTestUtils.setField(other, "id", 99L);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+
+        assertThrows(NotFoundException.class, () -> requestService.myNotes(other, 1L));
+    }
+
+    @Test
+    void dashboard_dueThisWeekAndUpdatedToday() {
+        BookRequest a = sampleRequest(300);
+        a.setDueDate(java.time.LocalDateTime.now().plusDays(3));
+        ReflectionTestUtils.setField(a, "updatedAt", java.time.LocalDateTime.now());
+        BookRequest b = sampleRequest(100);
+        b.setDueDate(java.time.LocalDateTime.now().plusDays(30));
+        ReflectionTestUtils.setField(b, "updatedAt",
+                java.time.LocalDateTime.now().minusDays(2));
+        when(requestRepository.findAll()).thenReturn(List.of(a, b));
+        when(requestRepository.countByStatus(any())).thenReturn(0L);
+        when(userRepository.count()).thenReturn(1L);
+        when(userRepository.countByEnabledTrue()).thenReturn(1L);
+        when(userRepository.findAllByOrderByCreatedAtAsc()).thenReturn(List.of(user));
+        when(requestRepository.findTop8ByOrderByCreatedAtDesc()).thenReturn(List.of(a, b));
+
+        var d = requestService.dashboard();
+
+        assertEquals(1, d.dueThisWeek().size()); // only a is due within 7 days
+        assertEquals(1, d.updatedToday().size()); // only a was touched today
     }
 
     @Test

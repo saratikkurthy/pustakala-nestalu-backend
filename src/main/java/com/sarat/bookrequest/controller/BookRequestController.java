@@ -2,6 +2,7 @@ package com.sarat.bookrequest.controller;
 
 import com.sarat.bookrequest.dto.BookRequestResponse;
 import com.sarat.bookrequest.dto.CreateBookRequestRequest;
+import com.sarat.bookrequest.dto.NoteResponse;
 import com.sarat.bookrequest.dto.RequestSummaryResponse;
 import com.sarat.bookrequest.model.AppUser;
 import com.sarat.bookrequest.service.AuthService;
@@ -11,6 +12,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -51,5 +53,13 @@ public class BookRequestController {
     @GetMapping("/summary")
     public ResponseEntity<RequestSummaryResponse> summary() {
         return ResponseEntity.ok(requestService.summary());
+    }
+
+    /** Admin notes on the caller's own request. */
+    @GetMapping("/{id}/notes")
+    public ResponseEntity<List<NoteResponse>> myNotes(Authentication authentication,
+                                                      @PathVariable Long id) {
+        AppUser user = authService.getUserByLoginId(authentication.getName());
+        return ResponseEntity.ok(requestService.myNotes(user, id));
     }
 }

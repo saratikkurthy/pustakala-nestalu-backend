@@ -4,16 +4,21 @@ import com.sarat.bookrequest.dto.AdminBookRequestResponse;
 import com.sarat.bookrequest.dto.AdminCreateBookRequestRequest;
 import com.sarat.bookrequest.dto.BulkUpdateRequest;
 import com.sarat.bookrequest.dto.CompletedDateRequest;
+import com.sarat.bookrequest.dto.CreateNoteRequest;
 import com.sarat.bookrequest.dto.ImportResultResponse;
+import com.sarat.bookrequest.dto.NoteResponse;
 import com.sarat.bookrequest.dto.PagesDeliveredRequest;
 import com.sarat.bookrequest.dto.PriorityRequest;
 import com.sarat.bookrequest.dto.RequestEventResponse;
 import com.sarat.bookrequest.dto.StatusRequest;
 import com.sarat.bookrequest.dto.UpdateBookRequestRequest;
+import com.sarat.bookrequest.model.AppUser;
+import com.sarat.bookrequest.service.AuthService;
 import com.sarat.bookrequest.service.BookRequestService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -32,9 +37,11 @@ import java.util.List;
 public class AdminRequestController {
 
     private final BookRequestService requestService;
+    private final AuthService authService;
 
-    public AdminRequestController(BookRequestService requestService) {
+    public AdminRequestController(BookRequestService requestService, AuthService authService) {
         this.requestService = requestService;
+        this.authService = authService;
     }
 
     /** All requests, oldest first (work queue order). */
@@ -106,5 +113,21 @@ public class AdminRequestController {
     @GetMapping("/{id}/history")
     public ResponseEntity<List<RequestEventResponse>> history(@PathVariable Long id) {
         return ResponseEntity.ok(requestService.history(id));
+    }
+
+    /** Notes on one request, newest first. */
+    @GetMapping("/{id}/notes")
+    public ResponseEntity<List<NoteResponse>> notes(@PathVariable Long id) {
+        return ResponseEntity.ok(requestService.notes(id));
+    }
+
+    /** Add a note to a request (visible to the requesting user). */
+    @PostMapping("/{id}/notes")
+    public ResponseEntity<NoteResponse> addNote(@PathVariable Long id,
+                                                Authentication authentication,
+                                                @Valid @RequestBody CreateNoteRequest request) {
+        AppUser admin = authService.getUserByLoginId(authentication.getName());
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(requestService.addNote(id, admin.getDisplayName(), request.text()));
     }
 }

@@ -16,11 +16,9 @@ public interface BookRequestRepository extends JpaRepository<BookRequest, Long> 
     /** Completed requests whose delivered pages were never filled in. */
     List<BookRequest> findByStatusAndPagesDelivered(RequestStatus status, int pagesDelivered);
 
-    /** Admin work queue: oldest first (by request date, so backfilled
-     *  entries with original dates slot into chronological order). */
-    List<BookRequest> findAllByOrderByRequestDateAscCreatedAtAsc();
-
-    /** Admin work queue with priority requests pinned first. */
+    /** Admin work queue with priority requests pinned first, then oldest
+     *  first (by request date, so backfilled entries with original dates
+     *  slot into chronological order). */
     List<BookRequest> findAllByOrderByPriorityDescRequestDateAscCreatedAtAsc();
 
     /** Duplicate check: same user + same title (case-insensitive). */

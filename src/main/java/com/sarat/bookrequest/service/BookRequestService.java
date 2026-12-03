@@ -7,6 +7,7 @@ import com.sarat.bookrequest.dto.BulkUpdateRequest;
 import com.sarat.bookrequest.dto.CreateBookRequestRequest;
 import com.sarat.bookrequest.dto.DashboardResponse;
 import com.sarat.bookrequest.dto.ImportResultResponse;
+import com.sarat.bookrequest.dto.NoteResponse;
 import com.sarat.bookrequest.dto.RequestEventResponse;
 import com.sarat.bookrequest.dto.RequestSummaryResponse;
 import com.sarat.bookrequest.dto.UpdateBookRequestRequest;
@@ -16,10 +17,12 @@ import com.sarat.bookrequest.exception.NotFoundException;
 import com.sarat.bookrequest.model.AppUser;
 import com.sarat.bookrequest.model.BookRequest;
 import com.sarat.bookrequest.model.RequestEvent;
+import com.sarat.bookrequest.model.RequestNote;
 import com.sarat.bookrequest.model.RequestStatus;
 import com.sarat.bookrequest.repository.AppUserRepository;
 import com.sarat.bookrequest.repository.BookRequestRepository;
 import com.sarat.bookrequest.repository.RequestEventRepository;
+import com.sarat.bookrequest.repository.RequestNoteRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -41,15 +44,18 @@ public class BookRequestService {
     private final AppUserRepository userRepository;
     private final EmailService emailService;
     private final RequestEventRepository eventRepository;
+    private final RequestNoteRepository noteRepository;
 
     public BookRequestService(BookRequestRepository requestRepository,
                               AppUserRepository userRepository,
                               EmailService emailService,
-                              RequestEventRepository eventRepository) {
+                              RequestEventRepository eventRepository,
+                              RequestNoteRepository noteRepository) {
         this.requestRepository = requestRepository;
         this.userRepository = userRepository;
         this.emailService = emailService;
         this.eventRepository = eventRepository;
+        this.noteRepository = noteRepository;
     }
 
     private void logEvent(BookRequest request, String type, String description) {
@@ -288,6 +294,27 @@ public class BookRequestService {
                 .map(AdminBookRequestResponse::from)
                 .toList();
 
+        // Due this week: open requests due in the next 7 days.
+        List<AdminBookRequestResponse> dueThisWeek = all.stream()
+                .filter(r -> r.getDueDate() != null
+                        && !r.getDueDate().isBefore(now.toLocalDate().atStartOfDay())
+                        && !r.getDueDate().isAfter(now.plusDays(7))
+                        && r.getStatus() != RequestStatus.COMPLETED
+                        && r.getStatus() != RequestStatus.REJECTED)
+                .sorted(java.util.Comparator.comparing(BookRequest::getDueDate))
+                .limit(8)
+                .map(AdminBookRequestResponse::from)
+                .toList();
+
+        // Updated today: anything touched since midnight, newest first.
+        LocalDateTime startOfDay = now.toLocalDate().atStartOfDay();
+        List<AdminBookRequestResponse> updatedToday = all.stream()
+                .filter(r -> r.getUpdatedAt() != null && !r.getUpdatedAt().isBefore(startOfDay))
+                .sorted(java.util.Comparator.comparing(BookRequest::getUpdatedAt).reversed())
+                .limit(8)
+                .map(AdminBookRequestResponse::from)
+                .toList();
+
         List<AdminBookRequestResponse> recent = requestRepository
                 .findTop8ByOrderByCreatedAtDesc().stream()
                 .map(AdminBookRequestResponse::from)
@@ -314,7 +341,9 @@ public class BookRequestService {
                 pendingPages,
                 oldestPending,
                 overdue.size(),
-                overdueRequests);
+                overdueRequests,
+                dueThisWeek,
+                updatedToday);
     }
 
     private long countStatus(List<BookRequest> requests, RequestStatus status) {
@@ -448,6 +477,41 @@ public class BookRequestService {
         getRequest(id); // 404 if the request does not exist
         return eventRepository.findByRequestIdOrderByCreatedAtDesc(id).stream()
                 .map(RequestEventResponse::from)
+                .toList();
+    }
+
+    /** Add an admin note to a request (visible to the requesting user). */
+    @Transactional
+    public NoteResponse addNote(Long id, String authorName, String text) {
+        BookRequest request = getRequest(id);
+        RequestNote saved = noteRepository.save(
+                new RequestNote(request.getId(), authorName, text.trim()));
+        String preview = text.trim();
+        if (preview.length() > 120) {
+            preview = preview.substring(0, 120) + "…";
+        }
+        logEvent(request, "NOTE_ADDED", "Note added: " + preview);
+        return NoteResponse.from(saved);
+    }
+
+    /** Notes on one request, newest first (admin view). */
+    @Transactional(readOnly = true)
+    public List<NoteResponse> notes(Long id) {
+        getRequest(id);
+        return noteRepository.findByRequestIdOrderByCreatedAtDesc(id).stream()
+                .map(NoteResponse::from)
+                .toList();
+    }
+
+    /** Notes on the caller's own request, newest first. */
+    @Transactional(readOnly = true)
+    public List<NoteResponse> myNotes(AppUser user, Long id) {
+        BookRequest request = getRequest(id);
+        if (!request.getUser().getId().equals(user.getId())) {
+            throw new NotFoundException("Request not found.");
+        }
+        return noteRepository.findByRequestIdOrderByCreatedAtDesc(id).stream()
+                .map(NoteResponse::from)
                 .toList();
     }
 
