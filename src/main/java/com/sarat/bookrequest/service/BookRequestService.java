@@ -8,6 +8,7 @@ import com.sarat.bookrequest.dto.CreateBookRequestRequest;
 import com.sarat.bookrequest.dto.DashboardResponse;
 import com.sarat.bookrequest.dto.ImportResultResponse;
 import com.sarat.bookrequest.dto.NoteResponse;
+import com.sarat.bookrequest.dto.ProgressPoint;
 import com.sarat.bookrequest.dto.RequestEventResponse;
 import com.sarat.bookrequest.dto.RequestSummaryResponse;
 import com.sarat.bookrequest.dto.UpdateBookRequestRequest;
@@ -20,6 +21,7 @@ import com.sarat.bookrequest.model.BookRequest;
 import com.sarat.bookrequest.model.RequestEvent;
 import com.sarat.bookrequest.model.RequestNote;
 import com.sarat.bookrequest.model.RequestStatus;
+import com.sarat.bookrequest.model.Role;
 import com.sarat.bookrequest.repository.AppUserRepository;
 import com.sarat.bookrequest.repository.BookRequestRepository;
 import com.sarat.bookrequest.repository.RequestEventRepository;
@@ -74,6 +76,123 @@ public class BookRequestService {
         };
     }
 
+    // ---- Response enrichment: note counts + progress sparkline points ----
+
+    private BookRequestResponse toResponse(BookRequest request) {
+        return BookRequestResponse.from(request,
+                noteRepository.countByRequestId(request.getId()),
+                progressPoints(request,
+                        eventRepository.findByRequestIdOrderByCreatedAtDesc(request.getId())));
+    }
+
+    private AdminBookRequestResponse toAdminResponse(BookRequest request) {
+        return AdminBookRequestResponse.from(request,
+                noteRepository.countByRequestId(request.getId()),
+                progressPoints(request,
+                        eventRepository.findByRequestIdOrderByCreatedAtDesc(request.getId())));
+    }
+
+    private List<BookRequestResponse> toResponses(List<BookRequest> requests) {
+        Map<Long, List<RequestEvent>> events = eventsByRequest(requests);
+        Map<Long, Long> counts = noteCounts(requests);
+        return requests.stream()
+                .map(r -> BookRequestResponse.from(r,
+                        counts.getOrDefault(r.getId(), 0L),
+                        progressPoints(r, events.getOrDefault(r.getId(), List.of()))))
+                .toList();
+    }
+
+    private List<AdminBookRequestResponse> toAdminResponses(List<BookRequest> requests) {
+        Map<Long, List<RequestEvent>> events = eventsByRequest(requests);
+        Map<Long, Long> counts = noteCounts(requests);
+        return requests.stream()
+                .map(r -> AdminBookRequestResponse.from(r,
+                        counts.getOrDefault(r.getId(), 0L),
+                        progressPoints(r, events.getOrDefault(r.getId(), List.of()))))
+                .toList();
+    }
+
+    private Map<Long, List<RequestEvent>> eventsByRequest(List<BookRequest> requests) {
+        if (requests.isEmpty()) {
+            return Map.of();
+        }
+        List<Long> ids = requests.stream().map(BookRequest::getId).toList();
+        return eventRepository.findByRequestIdInOrderByCreatedAtDesc(ids).stream()
+                .collect(Collectors.groupingBy(RequestEvent::getRequestId));
+    }
+
+    private Map<Long, Long> noteCounts(List<BookRequest> requests) {
+        if (requests.isEmpty()) {
+            return Map.of();
+        }
+        List<Long> ids = requests.stream().map(BookRequest::getId).toList();
+        return noteRepository.findByRequestIdIn(ids).stream()
+                .collect(Collectors.groupingBy(RequestNote::getRequestId, Collectors.counting()));
+    }
+
+    /**
+     * Pages-delivered-over-time points for the card sparkline: a zero
+     * point at the request date, one point per PAGES_UPDATED history
+     * event (the new total is parsed from the "→ N" in the event
+     * description), and a final point at now with the current total —
+     * so the line always renders.
+     */
+    static List<ProgressPoint> progressPoints(BookRequest request, List<RequestEvent> events) {
+        List<ProgressPoint> points = new ArrayList<>();
+        LocalDateTime start = request.getRequestDate() != null
+                ? request.getRequestDate() : request.getCreatedAt();
+        if (start != null) {
+            points.add(new ProgressPoint(start, 0));
+        }
+        if (events != null) {
+            events.stream()
+                    .filter(e -> "PAGES_UPDATED".equals(e.getEventType())
+                            && e.getCreatedAt() != null)
+                    .sorted(java.util.Comparator.comparing(RequestEvent::getCreatedAt))
+                    .forEach(e -> {
+                        Integer pages = parseDeliveredPages(e.getDescription());
+                        if (pages != null) {
+                            points.add(new ProgressPoint(e.getCreatedAt(), pages));
+                        }
+                    });
+        }
+        points.add(new ProgressPoint(LocalDateTime.now(), request.getPagesDelivered()));
+        return points;
+    }
+
+    /** New pages total from a PAGES_UPDATED description ("... → 120"), or null. */
+    static Integer parseDeliveredPages(String description) {
+        if (description == null) {
+            return null;
+        }
+        int arrow = description.lastIndexOf('→');
+        if (arrow < 0) {
+            return null;
+        }
+        String tail = description.substring(arrow + 1).trim();
+        StringBuilder digits = new StringBuilder();
+        for (int i = 0; i < tail.length(); i++) {
+            char c = tail.charAt(i);
+            if (!Character.isDigit(c)) {
+                break;
+            }
+            digits.append(c);
+        }
+        if (digits.length() == 0) {
+            return null;
+        }
+        try {
+            return Integer.parseInt(digits.toString());
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private static String preview(String text) {
+        String t = text.trim();
+        return t.length() > 120 ? t.substring(0, 120) + "…" : t;
+    }
+
     /**
      * Duplicate guard: same user + same title (case-insensitive) on a
      * non-rejected request. Skipped when force is true ("add anyway").
@@ -114,23 +233,21 @@ public class BookRequestService {
                 dto.notes());
         BookRequest saved = requestRepository.save(request);
         logEvent(saved, "CREATED", "Request created by " + user.getDisplayName());
-        return BookRequestResponse.from(saved);
+        return toResponse(saved);
     }
 
     /** Only the caller's own requests, newest first. */
     @Transactional(readOnly = true)
     public List<BookRequestResponse> myRequests(AppUser user) {
-        return requestRepository.findByUserIdAndDeletedFalseOrderByCreatedAtDesc(user.getId()).stream()
-                .map(BookRequestResponse::from)
-                .toList();
+        return toResponses(requestRepository
+                .findByUserIdAndDeletedFalseOrderByCreatedAtDesc(user.getId()));
     }
 
     /** Admin work queue: priority requests first, then oldest first. */
     @Transactional(readOnly = true)
     public List<AdminBookRequestResponse> allRequests() {
-        return requestRepository.findAllByDeletedFalseOrderByPriorityDescRequestDateAscCreatedAtAsc().stream()
-                .map(AdminBookRequestResponse::from)
-                .toList();
+        return toAdminResponses(requestRepository
+                .findAllByDeletedFalseOrderByPriorityDescRequestDateAscCreatedAtAsc());
     }
 
     /**
@@ -184,7 +301,7 @@ public class BookRequestService {
         }
         BookRequest saved = requestRepository.save(request);
         logEvent(saved, "CREATED", "Request added by admin for " + user.getDisplayName());
-        return AdminBookRequestResponse.from(saved);
+        return toAdminResponse(saved);
     }
 
     /**
@@ -203,7 +320,7 @@ public class BookRequestService {
         logEvent(saved, "EDITED", completedDate == null
                 ? "Completed date cleared"
                 : "Completed date set to " + completedDate);
-        return AdminBookRequestResponse.from(saved);
+        return toAdminResponse(saved);
     }
 
     /** Admin dashboard: progress counts, page totals, per-user summary,
@@ -286,14 +403,13 @@ public class BookRequestService {
                 .sum();
 
         // Oldest open requests (waiting longest).
-        List<AdminBookRequestResponse> oldestPending = all.stream()
+        List<AdminBookRequestResponse> oldestPending = toAdminResponses(all.stream()
                 .filter(r -> r.getStatus() == RequestStatus.NEW
                         || r.getStatus() == RequestStatus.IN_PROGRESS
                         || r.getStatus() == RequestStatus.OCR)
                 .sorted(java.util.Comparator.comparing(BookRequest::getRequestDate))
                 .limit(5)
-                .map(AdminBookRequestResponse::from)
-                .toList();
+                .toList());
 
         // Overdue: open requests past their due date, most overdue first.
         LocalDateTime now = LocalDateTime.now();
@@ -304,13 +420,12 @@ public class BookRequestService {
                         && r.getStatus() != RequestStatus.REJECTED)
                 .sorted(java.util.Comparator.comparing(BookRequest::getDueDate))
                 .toList();
-        List<AdminBookRequestResponse> overdueRequests = overdue.stream()
+        List<AdminBookRequestResponse> overdueRequests = toAdminResponses(overdue.stream()
                 .limit(8)
-                .map(AdminBookRequestResponse::from)
-                .toList();
+                .toList());
 
         // Due this week: open requests due in the next 7 days.
-        List<AdminBookRequestResponse> dueThisWeek = all.stream()
+        List<AdminBookRequestResponse> dueThisWeek = toAdminResponses(all.stream()
                 .filter(r -> r.getDueDate() != null
                         && !r.getDueDate().isBefore(now.toLocalDate().atStartOfDay())
                         && !r.getDueDate().isAfter(now.plusDays(7))
@@ -318,17 +433,15 @@ public class BookRequestService {
                         && r.getStatus() != RequestStatus.REJECTED)
                 .sorted(java.util.Comparator.comparing(BookRequest::getDueDate))
                 .limit(8)
-                .map(AdminBookRequestResponse::from)
-                .toList();
+                .toList());
 
         // Updated today: anything touched since midnight, newest first.
         LocalDateTime startOfDay = now.toLocalDate().atStartOfDay();
-        List<AdminBookRequestResponse> updatedToday = all.stream()
+        List<AdminBookRequestResponse> updatedToday = toAdminResponses(all.stream()
                 .filter(r -> r.getUpdatedAt() != null && !r.getUpdatedAt().isBefore(startOfDay))
                 .sorted(java.util.Comparator.comparing(BookRequest::getUpdatedAt).reversed())
                 .limit(8)
-                .map(AdminBookRequestResponse::from)
-                .toList();
+                .toList());
 
         // Stale: open requests untouched for 14+ days, stalest first.
         LocalDateTime staleBefore = now.minusDays(14);
@@ -340,10 +453,9 @@ public class BookRequestService {
                         && r.getUpdatedAt().isBefore(staleBefore))
                 .sorted(java.util.Comparator.comparing(BookRequest::getUpdatedAt))
                 .toList();
-        List<AdminBookRequestResponse> staleRequests = stale.stream()
+        List<AdminBookRequestResponse> staleRequests = toAdminResponses(stale.stream()
                 .limit(8)
-                .map(AdminBookRequestResponse::from)
-                .toList();
+                .toList());
 
         // Requests by category (blank category counts as "Other").
         Map<String, List<BookRequest>> byCategory = all.stream()
@@ -358,10 +470,8 @@ public class BookRequestService {
                         DashboardResponse.CategoryCount::total).reversed())
                 .toList();
 
-        List<AdminBookRequestResponse> recent = requestRepository
-                .findTop8ByDeletedFalseOrderByCreatedAtDesc().stream()
-                .map(AdminBookRequestResponse::from)
-                .toList();
+        List<AdminBookRequestResponse> recent = toAdminResponses(requestRepository
+                .findTop8ByDeletedFalseOrderByCreatedAtDesc());
 
         return new DashboardResponse(
                 total,
@@ -471,7 +581,7 @@ public class BookRequestService {
         if (!wasCompleted && status == RequestStatus.COMPLETED) {
             emailService.sendCompletionEmail(saved);
         }
-        return AdminBookRequestResponse.from(saved);
+        return toAdminResponse(saved);
     }
 
     @Transactional
@@ -503,7 +613,7 @@ public class BookRequestService {
         if (!wasCompleted && newStatus == RequestStatus.COMPLETED) {
             emailService.sendCompletionEmail(saved);
         }
-        return AdminBookRequestResponse.from(saved);
+        return toAdminResponse(saved);
     }
 
     @Transactional
@@ -516,7 +626,7 @@ public class BookRequestService {
             logEvent(saved, "PRIORITY_CHANGED",
                     "Priority: " + (old ? "Yes" : "No") + " → " + (priority ? "Yes" : "No"));
         }
-        return AdminBookRequestResponse.from(saved);
+        return toAdminResponse(saved);
     }
 
     /** Admin deletes a request (e.g. a duplicate entry). */
@@ -531,9 +641,7 @@ public class BookRequestService {
     /** Recycle bin: soft-deleted requests, most recently deleted first. */
     @Transactional(readOnly = true)
     public List<AdminBookRequestResponse> deletedRequests() {
-        return requestRepository.findByDeletedTrueOrderByUpdatedAtDesc().stream()
-                .map(AdminBookRequestResponse::from)
-                .toList();
+        return toAdminResponses(requestRepository.findByDeletedTrueOrderByUpdatedAtDesc());
     }
 
     /** Restore a soft-deleted request from the recycle bin. */
@@ -543,7 +651,7 @@ public class BookRequestService {
         request.setDeleted(false);
         BookRequest saved = requestRepository.save(request);
         logEvent(saved, "RESTORED", "Request restored from recycle bin by admin");
-        return AdminBookRequestResponse.from(saved);
+        return toAdminResponse(saved);
     }
 
     /** Activity history of one request, newest first. */
@@ -560,12 +668,8 @@ public class BookRequestService {
     public NoteResponse addNote(Long id, String authorName, String text) {
         BookRequest request = getRequest(id);
         RequestNote saved = noteRepository.save(
-                new RequestNote(request.getId(), authorName, text.trim()));
-        String preview = text.trim();
-        if (preview.length() > 120) {
-            preview = preview.substring(0, 120) + "…";
-        }
-        logEvent(request, "NOTE_ADDED", "Note added: " + preview);
+                new RequestNote(request.getId(), "ADMIN", authorName, text.trim()));
+        logEvent(request, "NOTE_ADDED", "Note added: " + preview(text));
         emailService.sendNoteEmail(request, text.trim());
         return NoteResponse.from(saved);
     }
@@ -589,6 +693,36 @@ public class BookRequestService {
         return noteRepository.findByRequestIdOrderByCreatedAtDesc(id).stream()
                 .map(NoteResponse::from)
                 .toList();
+    }
+
+    /**
+     * The requesting user replies in the notes thread of their own
+     * request. All admin users are emailed about the reply.
+     */
+    @Transactional
+    public NoteResponse addMyNote(AppUser user, Long id, String text) {
+        BookRequest request = getRequest(id);
+        if (!request.getUser().getId().equals(user.getId())) {
+            throw new NotFoundException("Request not found.");
+        }
+        RequestNote saved = noteRepository.save(new RequestNote(
+                request.getId(), "USER", user.getDisplayName(), text.trim()));
+        logEvent(request, "NOTE_ADDED",
+                "Note added by " + user.getDisplayName() + ": " + preview(text));
+        String subject = "Pustakala Nestalu: reply on \"" + request.getBookTitle() + "\"";
+        String body = "Namaste,\n\n"
+                + user.getDisplayName() + " replied on the book request \""
+                + request.getBookTitle() + "\":\n\n"
+                + "\"" + text.trim() + "\"\n\n"
+                + "You can see it on the Pustakala Nestalu website under "
+                + "\"All Requests\" → \"Notes\".\n\n"
+                + "— Pustakala Nestalu\n";
+        for (AppUser admin : userRepository.findByRole(Role.ADMIN)) {
+            if (admin.getEmail() != null && !admin.getEmail().isBlank()) {
+                emailService.sendEmail(admin.getEmail(), subject, body);
+            }
+        }
+        return NoteResponse.from(saved);
     }
 
     /** Edit the caller's own request — only while it is still New. */
@@ -617,7 +751,7 @@ public class BookRequestService {
                 ? null : dto.notes().trim());
         BookRequest saved = requestRepository.save(request);
         logEvent(saved, "EDITED", "Details edited by user");
-        return BookRequestResponse.from(saved);
+        return toResponse(saved);
     }
 
     /** Cancel (soft-delete) the caller's own request — only while New. */
@@ -750,7 +884,7 @@ public class BookRequestService {
             if (!wasCompleted && saved.getStatus() == RequestStatus.COMPLETED) {
                 emailService.sendCompletionEmail(saved);
             }
-            updated.add(AdminBookRequestResponse.from(saved));
+            updated.add(toAdminResponse(saved));
         }
         return updated;
     }
@@ -769,7 +903,7 @@ public class BookRequestService {
             logEvent(saved, "PAGES_UPDATED",
                     "Pages delivered: " + oldPages + " → " + pagesDelivered);
         }
-        return AdminBookRequestResponse.from(saved);
+        return toAdminResponse(saved);
     }
 
     /**

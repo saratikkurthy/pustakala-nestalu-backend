@@ -11,8 +11,10 @@ import jakarta.persistence.Table;
 import java.time.LocalDateTime;
 
 /**
- * A dated note the admin adds to a book request; visible to the
- * requesting user. requestId is a plain column (not a foreign key).
+ * A dated note on a book request — from the admin or a reply from the
+ * requesting user (two-way conversation thread). requestId is a plain
+ * column (not a foreign key). author is "ADMIN" or "USER"; rows that
+ * predate user replies are all admin notes, hence the DB default.
  */
 @Entity
 @Table(name = "request_notes")
@@ -24,6 +26,12 @@ public class RequestNote {
 
     @Column(nullable = false)
     private Long requestId;
+
+    // columnDefinition carries a DB default so Hibernate can add this
+    // NOT NULL column to a table that already has rows.
+    @Column(nullable = false, length = 20,
+            columnDefinition = "varchar(20) not null default 'ADMIN'")
+    private String author = "ADMIN";
 
     @Column(nullable = false, length = 150)
     private String authorName;
@@ -39,7 +47,12 @@ public class RequestNote {
     }
 
     public RequestNote(Long requestId, String authorName, String text) {
+        this(requestId, "ADMIN", authorName, text);
+    }
+
+    public RequestNote(Long requestId, String author, String authorName, String text) {
         this.requestId = requestId;
+        this.author = author;
         this.authorName = authorName;
         this.text = text;
     }
@@ -57,6 +70,10 @@ public class RequestNote {
 
     public Long getRequestId() {
         return requestId;
+    }
+
+    public String getAuthor() {
+        return author;
     }
 
     public String getAuthorName() {

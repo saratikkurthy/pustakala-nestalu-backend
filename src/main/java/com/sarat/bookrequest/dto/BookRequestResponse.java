@@ -3,6 +3,7 @@ package com.sarat.bookrequest.dto;
 import com.sarat.bookrequest.model.BookRequest;
 
 import java.time.LocalDateTime;
+import java.util.List;
 
 /** A user's own view of a book request. */
 public record BookRequestResponse(
@@ -23,9 +24,16 @@ public record BookRequestResponse(
         LocalDateTime dueDate,
         String coverImageUrl,
         String category,
-        LocalDateTime estimatedCompletionDate
+        LocalDateTime estimatedCompletionDate,
+        long noteCount,
+        List<ProgressPoint> progressPoints
 ) {
     public static BookRequestResponse from(BookRequest request) {
+        return from(request, 0, List.of());
+    }
+
+    public static BookRequestResponse from(BookRequest request, long noteCount,
+                                           List<ProgressPoint> progressPoints) {
         return new BookRequestResponse(
                 request.getId(),
                 request.getPersonName(),
@@ -44,7 +52,9 @@ public record BookRequestResponse(
                 request.getDueDate(),
                 request.getCoverImageUrl(),
                 request.getCategory(),
-                EtaCalculator.estimate(request)
+                EtaCalculator.estimate(request),
+                noteCount,
+                progressPoints == null ? List.of() : progressPoints
         );
     }
 }

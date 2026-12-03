@@ -8,4 +8,8 @@ import java.util.List;
 public interface RequestNoteRepository extends JpaRepository<RequestNote, Long> {
 
     List<RequestNote> findByRequestIdOrderByCreatedAtDesc(Long requestId);
+
+    long countByRequestId(Long requestId);
+
+    List<RequestNote> findByRequestIdIn(List<Long> requestIds);
 }

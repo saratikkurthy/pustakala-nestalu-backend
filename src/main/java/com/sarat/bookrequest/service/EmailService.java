@@ -40,8 +40,9 @@ public class EmailService {
                         @Value("${app.mail.from:}") String fromAddress,
                         @Value("${app.mail.brevo-api-key:}") String brevoApiKey) {
         this.mailSenderProvider = mailSenderProvider;
-        this.fromAddress = fromAddress;
-        this.brevoApiKey = brevoApiKey;
+        // Trim: env vars pasted into dashboards often carry stray spaces.
+        this.fromAddress = fromAddress == null ? null : fromAddress.trim();
+        this.brevoApiKey = brevoApiKey == null ? null : brevoApiKey.trim();
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(10))
                 .build();

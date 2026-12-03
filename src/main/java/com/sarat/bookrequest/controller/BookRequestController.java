@@ -2,6 +2,7 @@ package com.sarat.bookrequest.controller;
 
 import com.sarat.bookrequest.dto.BookRequestResponse;
 import com.sarat.bookrequest.dto.CreateBookRequestRequest;
+import com.sarat.bookrequest.dto.CreateNoteRequest;
 import com.sarat.bookrequest.dto.NoteResponse;
 import com.sarat.bookrequest.dto.RequestSummaryResponse;
 import com.sarat.bookrequest.dto.UserUpdateResponse;
@@ -58,12 +59,22 @@ public class BookRequestController {
         return ResponseEntity.ok(requestService.summary());
     }
 
-    /** Admin notes on the caller's own request. */
+    /** Notes on the caller's own request (admin notes + own replies). */
     @GetMapping("/{id}/notes")
     public ResponseEntity<List<NoteResponse>> myNotes(Authentication authentication,
                                                       @PathVariable Long id) {
         AppUser user = authService.getUserByLoginId(authentication.getName());
         return ResponseEntity.ok(requestService.myNotes(user, id));
+    }
+
+    /** Reply in the notes thread of the caller's own request. */
+    @PostMapping("/{id}/notes")
+    public ResponseEntity<NoteResponse> addMyNote(Authentication authentication,
+                                                  @PathVariable Long id,
+                                                  @Valid @RequestBody CreateNoteRequest request) {
+        AppUser user = authService.getUserByLoginId(authentication.getName());
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(requestService.addMyNote(user, id, request.text()));
     }
 
     /** Edit the caller's own request (New requests only). */

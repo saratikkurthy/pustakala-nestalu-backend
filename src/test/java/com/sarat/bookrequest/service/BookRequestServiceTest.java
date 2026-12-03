@@ -5,12 +5,14 @@ import com.sarat.bookrequest.dto.AdminCreateBookRequestRequest;
 import com.sarat.bookrequest.dto.BookRequestResponse;
 import com.sarat.bookrequest.dto.BulkUpdateRequest;
 import com.sarat.bookrequest.dto.CreateBookRequestRequest;
+import com.sarat.bookrequest.dto.ProgressPoint;
 import com.sarat.bookrequest.exception.ConflictException;
 import com.sarat.bookrequest.dto.UpdateBookRequestRequest;
 import com.sarat.bookrequest.exception.BadRequestException;
 import com.sarat.bookrequest.exception.NotFoundException;
 import com.sarat.bookrequest.model.AppUser;
 import com.sarat.bookrequest.model.BookRequest;
+import com.sarat.bookrequest.model.RequestEvent;
 import com.sarat.bookrequest.model.RequestStatus;
 import com.sarat.bookrequest.model.Role;
 import com.sarat.bookrequest.repository.AppUserRepository;
@@ -658,6 +660,81 @@ class BookRequestServiceTest {
         when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
 
         assertThrows(NotFoundException.class, () -> requestService.myNotes(other, 1L));
+    }
+
+    @Test
+    void addMyNote_ownRequest_savesAsUserAndEmailsAdmins() {
+        BookRequest request = sampleRequest(300);
+        ReflectionTestUtils.setField(request, "id", 1L);
+        AppUser admin = new AppUser("admin", "Sarat Babu", "admin@example.com", "hash", Role.ADMIN);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+        when(noteRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(userRepository.findByRole(Role.ADMIN)).thenReturn(List.of(admin));
+
+        var note = requestService.addMyNote(user, 1L, "  Please check page 10  ");
+
+        assertEquals("USER", note.author());
+        assertEquals("Ram Kumar", note.authorName());
+        assertEquals("Please check page 10", note.text());
+        verify(eventRepository).save(any());
+        verify(emailService).sendEmail(eq("admin@example.com"), any(), any());
+    }
+
+    @Test
+    void addMyNote_otherUsersRequest_throwsNotFound() {
+        BookRequest request = sampleRequest(300);
+        AppUser other = new AppUser("other", "Other", "o@example.com", "hash", Role.USER);
+        ReflectionTestUtils.setField(other, "id", 99L);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+
+        assertThrows(NotFoundException.class,
+                () -> requestService.addMyNote(other, 1L, "Hello"));
+    }
+
+    @Test
+    void progressPoints_parsesPageEventsWithStartAndEnd() {
+        LocalDateTime t0 = LocalDateTime.of(2026, 12, 1, 9, 0);
+        LocalDateTime t1 = LocalDateTime.of(2026, 12, 2, 9, 0);
+        LocalDateTime t2 = LocalDateTime.of(2026, 12, 3, 9, 0);
+        BookRequest request = sampleRequest(300);
+        request.setRequestDate(t0);
+        request.setPagesDelivered(120);
+
+        RequestEvent e1 = new RequestEvent(1L, "Gitagovinda", "PAGES_UPDATED",
+                "Pages delivered: 0 → 40");
+        ReflectionTestUtils.setField(e1, "createdAt", t1);
+        RequestEvent e2 = new RequestEvent(1L, "Gitagovinda", "STATUS_CHANGED",
+                "Status: New → In Progress");
+        ReflectionTestUtils.setField(e2, "createdAt", t1.plusHours(1));
+        RequestEvent e3 = new RequestEvent(1L, "Gitagovinda", "PAGES_UPDATED",
+                "Bulk update — Pages delivered: 40 → 90");
+        ReflectionTestUtils.setField(e3, "createdAt", t2);
+        RequestEvent e4 = new RequestEvent(1L, "Gitagovinda", "PAGES_UPDATED",
+                "Pages updated by admin");
+        ReflectionTestUtils.setField(e4, "createdAt", t2.plusHours(1));
+
+        // Repository returns newest first; the helper must sort ascending.
+        List<ProgressPoint> points = BookRequestService.progressPoints(
+                request, List.of(e4, e3, e2, e1));
+
+        assertEquals(4, points.size());
+        assertEquals(t0, points.get(0).date());
+        assertEquals(0, points.get(0).pages());
+        assertEquals(t1, points.get(1).date());
+        assertEquals(40, points.get(1).pages());
+        assertEquals(t2, points.get(2).date());
+        assertEquals(90, points.get(2).pages());
+        assertEquals(120, points.get(3).pages());
+    }
+
+    @Test
+    void parseDeliveredPages_extractsNewTotalOrNull() {
+        assertEquals(50, BookRequestService.parseDeliveredPages("Pages delivered: 10 → 50"));
+        assertEquals(90, BookRequestService.parseDeliveredPages(
+                "Bulk update — Pages delivered: 40 → 90"));
+        assertNull(BookRequestService.parseDeliveredPages("Details edited"));
+        assertNull(BookRequestService.parseDeliveredPages("Pages delivered: 10 → "));
+        assertNull(BookRequestService.parseDeliveredPages(null));
     }
 
     @Test
