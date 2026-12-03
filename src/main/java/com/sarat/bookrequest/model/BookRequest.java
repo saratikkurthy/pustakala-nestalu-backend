@@ -122,6 +122,10 @@ public class BookRequest {
         return requestDate;
     }
 
+    public void setRequestDate(LocalDateTime requestDate) {
+        this.requestDate = requestDate;
+    }
+
     public Integer getPagesRequested() {
         return pagesRequested;
     }

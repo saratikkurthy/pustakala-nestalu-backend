@@ -1,6 +1,7 @@
 package com.sarat.bookrequest.service;
 
 import com.sarat.bookrequest.dto.AdminBookRequestResponse;
+import com.sarat.bookrequest.dto.AdminCreateBookRequestRequest;
 import com.sarat.bookrequest.dto.BookRequestResponse;
 import com.sarat.bookrequest.dto.CreateBookRequestRequest;
 import com.sarat.bookrequest.exception.BadRequestException;
@@ -9,6 +10,7 @@ import com.sarat.bookrequest.model.AppUser;
 import com.sarat.bookrequest.model.BookRequest;
 import com.sarat.bookrequest.model.RequestStatus;
 import com.sarat.bookrequest.model.Role;
+import com.sarat.bookrequest.repository.AppUserRepository;
 import com.sarat.bookrequest.repository.BookRequestRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -39,6 +41,9 @@ class BookRequestServiceTest {
 
     @Mock
     private BookRequestRepository requestRepository;
+
+    @Mock
+    private AppUserRepository userRepository;
 
     @InjectMocks
     private BookRequestService requestService;
@@ -85,14 +90,14 @@ class BookRequestServiceTest {
 
     @Test
     void allRequests_usesOldestFirstQueue() {
-        when(requestRepository.findAllByOrderByCreatedAtAsc())
+        when(requestRepository.findAllByOrderByRequestDateAscCreatedAtAsc())
                 .thenReturn(List.of(sampleRequest(10), sampleRequest(20)));
 
         List<AdminBookRequestResponse> result = requestService.allRequests();
 
         assertEquals(2, result.size());
         assertEquals("ram", result.get(0).requesterLoginId());
-        verify(requestRepository).findAllByOrderByCreatedAtAsc();
+        verify(requestRepository).findAllByOrderByRequestDateAscCreatedAtAsc();
     }
 
     @Test
@@ -179,5 +184,142 @@ class BookRequestServiceTest {
         AdminBookRequestResponse response = requestService.updatePagesDelivered(1L, 500);
 
         assertEquals(500, response.pagesDelivered());
+    }
+
+    @Test
+    void adminCreateRequest_defaultsToNewWithGivenUser() {
+        when(userRepository.findById(7L)).thenReturn(Optional.of(user));
+
+        AdminBookRequestResponse response = requestService.adminCreateRequest(
+                new AdminCreateBookRequestRequest(7L, "Ram Kumar", "ram@example.com",
+                        "Gitagovinda", 300, null, "https://example.com/book",
+                        "Telugu please", null, null));
+
+        assertEquals("NEW", response.status());
+        assertEquals(0, response.pagesDelivered());
+        assertEquals("ram", response.requesterLoginId());
+        assertNull(response.completedDate());
+    }
+
+    @Test
+    void adminCreateRequest_backfillKeepsDateProgressAndStatus() {
+        when(userRepository.findById(7L)).thenReturn(Optional.of(user));
+
+        AdminBookRequestResponse response = requestService.adminCreateRequest(
+                new AdminCreateBookRequestRequest(7L, "Ram Kumar", "ram@example.com",
+                        "Gitagovinda", 300, 120, null, null,
+                        java.time.LocalDate.of(2026, 11, 15), RequestStatus.IN_PROGRESS));
+
+        assertEquals("IN_PROGRESS", response.status());
+        assertEquals(120, response.pagesDelivered());
+        assertEquals(java.time.LocalDate.of(2026, 11, 15),
+                response.requestDate().toLocalDate());
+        assertNull(response.completedDate());
+    }
+
+    @Test
+    void adminCreateRequest_completedUsesRequestDateAsCompletedDate() {
+        when(userRepository.findById(7L)).thenReturn(Optional.of(user));
+
+        AdminBookRequestResponse response = requestService.adminCreateRequest(
+                new AdminCreateBookRequestRequest(7L, "Ram Kumar", "ram@example.com",
+                        "Gitagovinda", 300, 300, null, null,
+                        java.time.LocalDate.of(2026, 10, 1), RequestStatus.COMPLETED));
+
+        assertEquals("COMPLETED", response.status());
+        assertEquals(java.time.LocalDate.of(2026, 10, 1),
+                response.completedDate().toLocalDate());
+    }
+
+    @Test
+    void adminCreateRequest_unknownUser_throwsNotFound() {
+        when(userRepository.findById(99L)).thenReturn(Optional.empty());
+
+        assertThrows(NotFoundException.class, () -> requestService.adminCreateRequest(
+                new AdminCreateBookRequestRequest(99L, "Ram Kumar", "ram@example.com",
+                        "Gitagovinda", 300, null, null, null, null, null)));
+    }
+
+    @Test
+    void adminCreateRequest_deliveredAboveRequested_throwsBadRequest() {
+        when(userRepository.findById(7L)).thenReturn(Optional.of(user));
+
+        assertThrows(BadRequestException.class, () -> requestService.adminCreateRequest(
+                new AdminCreateBookRequestRequest(7L, "Ram Kumar", "ram@example.com",
+                        "Gitagovinda", 300, 301, null, null, null, null)));
+    }
+
+    @Test
+    void importRequests_importsValidRowsWithDefaults() {
+        when(userRepository.findByLoginId("ram")).thenReturn(Optional.of(user));
+        String csv = "loginId,bookTitle,pagesRequested,requestDate,status\n"
+                + "ram,Gitagovinda,300,2026-11-15,IN_PROGRESS\n";
+
+        var result = requestService.importRequests(csv);
+
+        assertEquals(1, result.imported());
+        assertEquals(0, result.failed());
+        var captor = org.mockito.ArgumentCaptor.forClass(BookRequest.class);
+        verify(requestRepository).save(captor.capture());
+        BookRequest saved = captor.getValue();
+        assertEquals("Ram Kumar", saved.getPersonName()); // defaulted from user
+        assertEquals("ram@example.com", saved.getEmail()); // defaulted from user
+        assertEquals(RequestStatus.IN_PROGRESS, saved.getStatus());
+        assertEquals(java.time.LocalDate.of(2026, 11, 15),
+                saved.getRequestDate().toLocalDate());
+    }
+
+    @Test
+    void importRequests_reportsBadRowsAndImportsGoodOnes() {
+        when(userRepository.findByLoginId("ram")).thenReturn(Optional.of(user));
+        when(userRepository.findByLoginId("ghost")).thenReturn(Optional.empty());
+        String csv = "loginId,bookTitle,pagesRequested,pagesDelivered\n"
+                + "ram,Gitagovinda,300,120\n"
+                + "ghost,Unknown Book,100,0\n"
+                + "ram,Over Delivered,100,101\n";
+
+        var result = requestService.importRequests(csv);
+
+        assertEquals(1, result.imported());
+        assertEquals(2, result.failed());
+        assertEquals(3, result.errors().get(0).row()); // line 3 (header is line 1)
+        assertEquals(4, result.errors().get(1).row());
+    }
+
+    @Test
+    void importRequests_quotedCommasAndFriendlyStatus() {
+        when(userRepository.findByLoginId("ram")).thenReturn(Optional.of(user));
+        String csv = "loginId,bookTitle,notes,status\n"
+                + "ram,\"Bhagavata, Part 1\",\"Telugu, please\",In Progress\n";
+
+        var result = requestService.importRequests(csv);
+
+        assertEquals(1, result.imported());
+        var captor = org.mockito.ArgumentCaptor.forClass(BookRequest.class);
+        verify(requestRepository).save(captor.capture());
+        assertEquals("Bhagavata, Part 1", captor.getValue().getBookTitle());
+        assertEquals(RequestStatus.IN_PROGRESS, captor.getValue().getStatus());
+    }
+
+    @Test
+    void importRequests_missingRequiredHeader_throwsBadRequest() {
+        assertThrows(BadRequestException.class,
+                () -> requestService.importRequests("name,title\nRam,Gitagovinda\n"));
+    }
+
+    @Test
+    void importRequests_emptyCsv_throwsBadRequest() {
+        assertThrows(BadRequestException.class, () -> requestService.importRequests(""));
+    }
+
+    @Test
+    void importRequests_badDate_isRowError() {
+        when(userRepository.findByLoginId("ram")).thenReturn(Optional.of(user));
+        String csv = "loginId,bookTitle,requestDate\nram,Gitagovinda,not-a-date\n";
+
+        var result = requestService.importRequests(csv);
+
+        assertEquals(0, result.imported());
+        assertEquals(1, result.failed());
     }
 }

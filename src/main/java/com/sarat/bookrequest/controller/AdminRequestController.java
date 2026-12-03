@@ -1,14 +1,18 @@
 package com.sarat.bookrequest.controller;
 
 import com.sarat.bookrequest.dto.AdminBookRequestResponse;
+import com.sarat.bookrequest.dto.AdminCreateBookRequestRequest;
+import com.sarat.bookrequest.dto.ImportResultResponse;
 import com.sarat.bookrequest.dto.PagesDeliveredRequest;
 import com.sarat.bookrequest.dto.StatusRequest;
 import com.sarat.bookrequest.service.BookRequestService;
 import jakarta.validation.Valid;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -30,6 +34,20 @@ public class AdminRequestController {
     @GetMapping
     public ResponseEntity<List<AdminBookRequestResponse>> allRequests() {
         return ResponseEntity.ok(requestService.allRequests());
+    }
+
+    /** Create a request on behalf of a user (initial setup / backfill). */
+    @PostMapping
+    public ResponseEntity<AdminBookRequestResponse> adminCreateRequest(
+            @Valid @RequestBody AdminCreateBookRequestRequest request) {
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(requestService.adminCreateRequest(request));
+    }
+
+    /** Bulk-import requests from CSV text (header row required). */
+    @PostMapping(value = "/import", consumes = {"text/csv", "text/plain"})
+    public ResponseEntity<ImportResultResponse> importRequests(@RequestBody String csv) {
+        return ResponseEntity.ok(requestService.importRequests(csv));
     }
 
     @PatchMapping("/{id}/status")

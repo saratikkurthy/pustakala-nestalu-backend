@@ -1,27 +1,39 @@
 package com.sarat.bookrequest.service;
 
 import com.sarat.bookrequest.dto.AdminBookRequestResponse;
+import com.sarat.bookrequest.dto.AdminCreateBookRequestRequest;
 import com.sarat.bookrequest.dto.BookRequestResponse;
 import com.sarat.bookrequest.dto.CreateBookRequestRequest;
+import com.sarat.bookrequest.dto.ImportResultResponse;
 import com.sarat.bookrequest.exception.BadRequestException;
 import com.sarat.bookrequest.exception.NotFoundException;
 import com.sarat.bookrequest.model.AppUser;
 import com.sarat.bookrequest.model.BookRequest;
 import com.sarat.bookrequest.model.RequestStatus;
+import com.sarat.bookrequest.repository.AppUserRepository;
 import com.sarat.bookrequest.repository.BookRequestRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 @Service
 public class BookRequestService {
 
     private final BookRequestRepository requestRepository;
+    private final AppUserRepository userRepository;
 
-    public BookRequestService(BookRequestRepository requestRepository) {
+    public BookRequestService(BookRequestRepository requestRepository,
+                              AppUserRepository userRepository) {
         this.requestRepository = requestRepository;
+        this.userRepository = userRepository;
     }
 
     @Transactional
@@ -48,9 +60,45 @@ public class BookRequestService {
     /** Admin work queue: every request, oldest first. */
     @Transactional(readOnly = true)
     public List<AdminBookRequestResponse> allRequests() {
-        return requestRepository.findAllByOrderByCreatedAtAsc().stream()
+        return requestRepository.findAllByOrderByRequestDateAscCreatedAtAsc().stream()
                 .map(AdminBookRequestResponse::from)
                 .toList();
+    }
+
+    /**
+     * Admin creates a request on behalf of a user (initial setup /
+     * backfilling an existing list). Optional requestDate keeps the
+     * original date; optional status/pagesDelivered carry over progress
+     * already made. If created as COMPLETED, the completed date is the
+     * given request date (or today when no date was given).
+     */
+    @Transactional
+    public AdminBookRequestResponse adminCreateRequest(AdminCreateBookRequestRequest dto) {
+        AppUser user = userRepository.findById(dto.userId())
+                .orElseThrow(() -> new NotFoundException("User not found."));
+        int delivered = dto.pagesDelivered() == null ? 0 : dto.pagesDelivered();
+        if (dto.pagesRequested() != null && delivered > dto.pagesRequested()) {
+            throw new BadRequestException(
+                    "pagesDelivered cannot exceed pagesRequested (" + dto.pagesRequested() + ").");
+        }
+        BookRequest request = new BookRequest(
+                user,
+                dto.personName(),
+                dto.email(),
+                dto.bookTitle(),
+                dto.pagesRequested(),
+                dto.bookLink(),
+                dto.notes());
+        if (dto.requestDate() != null) {
+            request.setRequestDate(dto.requestDate().atStartOfDay());
+        }
+        request.setPagesDelivered(delivered);
+        RequestStatus status = dto.status() == null ? RequestStatus.NEW : dto.status();
+        request.setStatus(status);
+        if (status == RequestStatus.COMPLETED) {
+            request.setCompletedDate(request.getRequestDate());
+        }
+        return AdminBookRequestResponse.from(requestRepository.save(request));
     }
 
     @Transactional
@@ -80,6 +128,171 @@ public class BookRequestService {
         }
         request.setPagesDelivered(pagesDelivered);
         return AdminBookRequestResponse.from(requestRepository.save(request));
+    }
+
+    /**
+     * Bulk-import book requests from CSV text (admin initial setup).
+     * The first row must be a header naming the columns; loginId and
+     * bookTitle are required, everything else is optional:
+     *   loginId, personName, email, bookTitle, pagesRequested,
+     *   pagesDelivered, bookLink, notes, requestDate, status
+     * Blank personName/email fall back to the user's profile. Valid rows
+     * are imported even if others fail; failures are reported per row
+     * (row = line number in the file, header is line 1).
+     */
+    @Transactional
+    public ImportResultResponse importRequests(String csv) {
+        List<List<String>> rows = CsvParser.parse(csv);
+        if (rows.isEmpty()) {
+            throw new BadRequestException("CSV file is empty.");
+        }
+        Map<String, Integer> columns = mapHeader(rows.get(0));
+        if (!columns.containsKey("loginid") || !columns.containsKey("booktitle")) {
+            throw new BadRequestException(
+                    "CSV header must include at least loginId and bookTitle columns.");
+        }
+        int imported = 0;
+        List<ImportResultResponse.ImportRowError> errors = new ArrayList<>();
+        for (int r = 1; r < rows.size(); r++) {
+            int line = r + 1; // header is line 1
+            try {
+                importRow(rows.get(r), columns);
+                imported++;
+            } catch (BadRequestException | NotFoundException e) {
+                errors.add(new ImportResultResponse.ImportRowError(line, e.getMessage()));
+            }
+        }
+        return new ImportResultResponse(imported, errors.size(), errors);
+    }
+
+    private void importRow(List<String> row, Map<String, Integer> columns) {
+        String loginId = value(row, columns, "loginid");
+        if (loginId == null || loginId.isBlank()) {
+            throw new BadRequestException("loginId is required.");
+        }
+        AppUser user = userRepository.findByLoginId(loginId.trim())
+                .orElseThrow(() -> new NotFoundException(
+                        "User with loginId '" + loginId.trim() + "' not found."));
+        String bookTitle = value(row, columns, "booktitle");
+        if (bookTitle == null || bookTitle.isBlank()) {
+            throw new BadRequestException("bookTitle is required.");
+        }
+        String personName = value(row, columns, "personname");
+        if (personName == null || personName.isBlank()) {
+            personName = user.getDisplayName();
+        }
+        String email = value(row, columns, "email");
+        if (email == null || email.isBlank()) {
+            email = user.getEmail();
+        }
+        if (email == null || !email.contains("@")) {
+            throw new BadRequestException("email '" + email + "' is not valid.");
+        }
+        Integer pagesRequested = parseInt(value(row, columns, "pagesrequested"), "pagesRequested");
+        if (pagesRequested != null && pagesRequested < 1) {
+            throw new BadRequestException("pagesRequested must be at least 1.");
+        }
+        Integer pagesDelivered = parseInt(value(row, columns, "pagesdelivered"), "pagesDelivered");
+        int delivered = pagesDelivered == null ? 0 : pagesDelivered;
+        if (delivered < 0) {
+            throw new BadRequestException("pagesDelivered cannot be negative.");
+        }
+        if (pagesRequested != null && delivered > pagesRequested) {
+            throw new BadRequestException(
+                    "pagesDelivered cannot exceed pagesRequested (" + pagesRequested + ").");
+        }
+        LocalDate requestDate = parseDate(value(row, columns, "requestdate"));
+        RequestStatus status = parseStatus(value(row, columns, "status"));
+
+        BookRequest request = new BookRequest(
+                user,
+                personName.trim(),
+                email.trim(),
+                bookTitle.trim(),
+                pagesRequested,
+                blankToNull(value(row, columns, "booklink")),
+                blankToNull(value(row, columns, "notes")));
+        if (requestDate != null) {
+            request.setRequestDate(requestDate.atStartOfDay());
+        }
+        request.setPagesDelivered(delivered);
+        request.setStatus(status);
+        if (status == RequestStatus.COMPLETED) {
+            request.setCompletedDate(request.getRequestDate());
+        }
+        requestRepository.save(request);
+    }
+
+    private Map<String, Integer> mapHeader(List<String> header) {
+        Map<String, String> aliases = Map.of(
+                "name", "personname",
+                "title", "booktitle",
+                "book", "booktitle",
+                "link", "booklink",
+                "date", "requestdate");
+        Map<String, Integer> columns = new HashMap<>();
+        for (int i = 0; i < header.size(); i++) {
+            String key = header.get(i).trim().toLowerCase().replaceAll("[\\s_]+", "");
+            columns.putIfAbsent(aliases.getOrDefault(key, key), i);
+        }
+        return columns;
+    }
+
+    private String value(List<String> row, Map<String, Integer> columns, String key) {
+        Integer idx = columns.get(key);
+        if (idx == null || idx >= row.size()) {
+            return null;
+        }
+        return row.get(idx);
+    }
+
+    private String blankToNull(String s) {
+        return (s == null || s.isBlank()) ? null : s.trim();
+    }
+
+    private Integer parseInt(String s, String field) {
+        if (s == null || s.isBlank()) {
+            return null;
+        }
+        try {
+            return Integer.parseInt(s.trim());
+        } catch (NumberFormatException e) {
+            throw new BadRequestException(field + " '" + s.trim() + "' is not a number.");
+        }
+    }
+
+    private LocalDate parseDate(String s) {
+        if (s == null || s.isBlank()) {
+            return null;
+        }
+        String v = s.trim();
+        List<DateTimeFormatter> formats = List.of(
+                DateTimeFormatter.ISO_LOCAL_DATE,          // yyyy-MM-dd
+                DateTimeFormatter.ofPattern("dd-MM-yyyy"),
+                DateTimeFormatter.ofPattern("dd/MM/yyyy"),
+                DateTimeFormatter.ofPattern("MM/dd/yyyy"));
+        for (DateTimeFormatter f : formats) {
+            try {
+                return LocalDate.parse(v, f);
+            } catch (DateTimeParseException ignored) {
+                // try next format
+            }
+        }
+        throw new BadRequestException(
+                "requestDate '" + v + "' is not a recognized date (use yyyy-MM-dd).");
+    }
+
+    private RequestStatus parseStatus(String s) {
+        if (s == null || s.isBlank()) {
+            return RequestStatus.NEW;
+        }
+        String v = s.trim().toUpperCase().replaceAll("[\\s-]+", "_");
+        try {
+            return RequestStatus.valueOf(v);
+        } catch (IllegalArgumentException e) {
+            throw new BadRequestException("status '" + s.trim()
+                    + "' is not valid (use NEW, IN_PROGRESS, REJECTED or COMPLETED).");
+        }
     }
 
     private BookRequest getRequest(Long id) {
