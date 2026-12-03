@@ -4,6 +4,7 @@ import com.sarat.bookrequest.dto.AdminBookRequestResponse;
 import com.sarat.bookrequest.dto.AdminCreateBookRequestRequest;
 import com.sarat.bookrequest.dto.BookRequestResponse;
 import com.sarat.bookrequest.dto.CreateBookRequestRequest;
+import com.sarat.bookrequest.dto.DashboardResponse;
 import com.sarat.bookrequest.dto.ImportResultResponse;
 import com.sarat.bookrequest.exception.BadRequestException;
 import com.sarat.bookrequest.exception.NotFoundException;
@@ -96,9 +97,48 @@ public class BookRequestService {
         RequestStatus status = dto.status() == null ? RequestStatus.NEW : dto.status();
         request.setStatus(status);
         if (status == RequestStatus.COMPLETED) {
-            request.setCompletedDate(request.getRequestDate());
+            request.setCompletedDate(dto.completedDate() != null
+                    ? dto.completedDate().atStartOfDay()
+                    : request.getRequestDate());
         }
         return AdminBookRequestResponse.from(requestRepository.save(request));
+    }
+
+    /**
+     * Admin sets (or clears, with null) the completed date of a request.
+     * Only a COMPLETED request can carry a completed date.
+     */
+    @Transactional
+    public AdminBookRequestResponse updateCompletedDate(Long id, LocalDate completedDate) {
+        BookRequest request = getRequest(id);
+        if (request.getStatus() != RequestStatus.COMPLETED) {
+            throw new BadRequestException(
+                    "Only a completed request can have a completed date. Mark it Completed first.");
+        }
+        request.setCompletedDate(completedDate == null ? null : completedDate.atStartOfDay());
+        return AdminBookRequestResponse.from(requestRepository.save(request));
+    }
+
+    /** Admin dashboard: progress counts and page totals. */
+    @Transactional(readOnly = true)
+    public DashboardResponse dashboard() {
+        List<BookRequest> all = requestRepository.findAll();
+        long pagesRequested = all.stream()
+                .mapToLong(r -> r.getPagesRequested() == null ? 0 : r.getPagesRequested())
+                .sum();
+        long pagesDelivered = all.stream()
+                .mapToLong(BookRequest::getPagesDelivered)
+                .sum();
+        return new DashboardResponse(
+                all.size(),
+                requestRepository.countByStatus(RequestStatus.NEW),
+                requestRepository.countByStatus(RequestStatus.IN_PROGRESS),
+                requestRepository.countByStatus(RequestStatus.COMPLETED),
+                requestRepository.countByStatus(RequestStatus.REJECTED),
+                pagesRequested,
+                pagesDelivered,
+                userRepository.count(),
+                userRepository.countByEnabledTrue());
     }
 
     @Transactional
@@ -218,7 +258,10 @@ public class BookRequestService {
         request.setPagesDelivered(delivered);
         request.setStatus(status);
         if (status == RequestStatus.COMPLETED) {
-            request.setCompletedDate(request.getRequestDate());
+            LocalDate completedDate = parseDate(value(row, columns, "completeddate"));
+            request.setCompletedDate(completedDate != null
+                    ? completedDate.atStartOfDay()
+                    : request.getRequestDate());
         }
         requestRepository.save(request);
     }

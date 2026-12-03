@@ -28,6 +28,7 @@ public record AdminCreateBookRequestRequest(
         @Size(max = 1000, message = "bookLink must be at most 1000 characters") String bookLink,
         @Size(max = 2000, message = "notes must be at most 2000 characters") String notes,
         LocalDate requestDate,
-        RequestStatus status
+        RequestStatus status,
+        LocalDate completedDate
 ) {
 }

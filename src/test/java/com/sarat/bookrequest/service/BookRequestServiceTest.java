@@ -193,7 +193,7 @@ class BookRequestServiceTest {
         AdminBookRequestResponse response = requestService.adminCreateRequest(
                 new AdminCreateBookRequestRequest(7L, "Ram Kumar", "ram@example.com",
                         "Gitagovinda", 300, null, "https://example.com/book",
-                        "Telugu please", null, null));
+                        "Telugu please", null, null, null));
 
         assertEquals("NEW", response.status());
         assertEquals(0, response.pagesDelivered());
@@ -208,7 +208,7 @@ class BookRequestServiceTest {
         AdminBookRequestResponse response = requestService.adminCreateRequest(
                 new AdminCreateBookRequestRequest(7L, "Ram Kumar", "ram@example.com",
                         "Gitagovinda", 300, 120, null, null,
-                        java.time.LocalDate.of(2026, 11, 15), RequestStatus.IN_PROGRESS));
+                        java.time.LocalDate.of(2026, 11, 15), RequestStatus.IN_PROGRESS, null));
 
         assertEquals("IN_PROGRESS", response.status());
         assertEquals(120, response.pagesDelivered());
@@ -224,7 +224,7 @@ class BookRequestServiceTest {
         AdminBookRequestResponse response = requestService.adminCreateRequest(
                 new AdminCreateBookRequestRequest(7L, "Ram Kumar", "ram@example.com",
                         "Gitagovinda", 300, 300, null, null,
-                        java.time.LocalDate.of(2026, 10, 1), RequestStatus.COMPLETED));
+                        java.time.LocalDate.of(2026, 10, 1), RequestStatus.COMPLETED, null));
 
         assertEquals("COMPLETED", response.status());
         assertEquals(java.time.LocalDate.of(2026, 10, 1),
@@ -237,7 +237,7 @@ class BookRequestServiceTest {
 
         assertThrows(NotFoundException.class, () -> requestService.adminCreateRequest(
                 new AdminCreateBookRequestRequest(99L, "Ram Kumar", "ram@example.com",
-                        "Gitagovinda", 300, null, null, null, null, null)));
+                        "Gitagovinda", 300, null, null, null, null, null, null)));
     }
 
     @Test
@@ -246,7 +246,7 @@ class BookRequestServiceTest {
 
         assertThrows(BadRequestException.class, () -> requestService.adminCreateRequest(
                 new AdminCreateBookRequestRequest(7L, "Ram Kumar", "ram@example.com",
-                        "Gitagovinda", 300, 301, null, null, null, null)));
+                        "Gitagovinda", 300, 301, null, null, null, null, null)));
     }
 
     @Test
@@ -321,5 +321,94 @@ class BookRequestServiceTest {
 
         assertEquals(0, result.imported());
         assertEquals(1, result.failed());
+    }
+
+    @Test
+    void updateCompletedDate_onCompleted_setsDate() {
+        BookRequest request = sampleRequest(300);
+        request.setStatus(RequestStatus.COMPLETED);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+
+        AdminBookRequestResponse response = requestService.updateCompletedDate(
+                1L, java.time.LocalDate.of(2026, 11, 20));
+
+        assertEquals(java.time.LocalDate.of(2026, 11, 20),
+                response.completedDate().toLocalDate());
+    }
+
+    @Test
+    void updateCompletedDate_onNonCompleted_throwsBadRequest() {
+        BookRequest request = sampleRequest(300); // status NEW
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+
+        assertThrows(BadRequestException.class, () -> requestService.updateCompletedDate(
+                1L, java.time.LocalDate.of(2026, 11, 20)));
+    }
+
+    @Test
+    void updateCompletedDate_null_clearsDate() {
+        BookRequest request = sampleRequest(300);
+        request.setStatus(RequestStatus.COMPLETED);
+        request.setCompletedDate(LocalDateTime.now());
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+
+        AdminBookRequestResponse response = requestService.updateCompletedDate(1L, null);
+
+        assertNull(response.completedDate());
+    }
+
+    @Test
+    void adminCreateRequest_explicitCompletedDate_winsOverRequestDate() {
+        when(userRepository.findById(7L)).thenReturn(Optional.of(user));
+
+        AdminBookRequestResponse response = requestService.adminCreateRequest(
+                new AdminCreateBookRequestRequest(7L, "Ram Kumar", "ram@example.com",
+                        "Gitagovinda", 300, 300, null, null,
+                        java.time.LocalDate.of(2026, 10, 1), RequestStatus.COMPLETED,
+                        java.time.LocalDate.of(2026, 11, 5)));
+
+        assertEquals(java.time.LocalDate.of(2026, 11, 5),
+                response.completedDate().toLocalDate());
+    }
+
+    @Test
+    void importRequests_completedDateColumn_isUsed() {
+        when(userRepository.findByLoginId("ram")).thenReturn(Optional.of(user));
+        String csv = "loginId,bookTitle,requestDate,status,completedDate\n"
+                + "ram,Gitagovinda,2026-10-01,COMPLETED,2026-11-05\n";
+
+        var result = requestService.importRequests(csv);
+
+        assertEquals(1, result.imported());
+        var captor = org.mockito.ArgumentCaptor.forClass(BookRequest.class);
+        verify(requestRepository).save(captor.capture());
+        assertEquals(java.time.LocalDate.of(2026, 11, 5),
+                captor.getValue().getCompletedDate().toLocalDate());
+    }
+
+    @Test
+    void dashboard_countsByStatusAndPages() {
+        BookRequest a = sampleRequest(300);
+        a.setPagesDelivered(120);
+        BookRequest b = sampleRequest(100);
+        b.setStatus(RequestStatus.COMPLETED);
+        b.setPagesDelivered(100);
+        when(requestRepository.findAll()).thenReturn(List.of(a, b));
+        when(requestRepository.countByStatus(RequestStatus.NEW)).thenReturn(1L);
+        when(requestRepository.countByStatus(RequestStatus.IN_PROGRESS)).thenReturn(0L);
+        when(requestRepository.countByStatus(RequestStatus.COMPLETED)).thenReturn(1L);
+        when(requestRepository.countByStatus(RequestStatus.REJECTED)).thenReturn(0L);
+        when(userRepository.count()).thenReturn(5L);
+        when(userRepository.countByEnabledTrue()).thenReturn(4L);
+
+        var d = requestService.dashboard();
+
+        assertEquals(2, d.totalRequests());
+        assertEquals(1, d.notStarted());
+        assertEquals(1, d.completed());
+        assertEquals(400, d.totalPagesRequested());
+        assertEquals(220, d.totalPagesDelivered());
+        assertEquals(5, d.totalUsers());
+        assertEquals(4, d.activeUsers());
     }
 }

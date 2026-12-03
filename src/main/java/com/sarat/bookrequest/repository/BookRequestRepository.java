@@ -1,11 +1,14 @@
 package com.sarat.bookrequest.repository;
 
 import com.sarat.bookrequest.model.BookRequest;
+import com.sarat.bookrequest.model.RequestStatus;
 import org.springframework.data.jpa.repository.JpaRepository;
 
 import java.util.List;
 
 public interface BookRequestRepository extends JpaRepository<BookRequest, Long> {
+
+    long countByStatus(RequestStatus status);
 
     /** Admin work queue: oldest first (by request date, so backfilled
      *  entries with original dates slot into chronological order). */

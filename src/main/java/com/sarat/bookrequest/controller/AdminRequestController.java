@@ -2,6 +2,7 @@ package com.sarat.bookrequest.controller;
 
 import com.sarat.bookrequest.dto.AdminBookRequestResponse;
 import com.sarat.bookrequest.dto.AdminCreateBookRequestRequest;
+import com.sarat.bookrequest.dto.CompletedDateRequest;
 import com.sarat.bookrequest.dto.ImportResultResponse;
 import com.sarat.bookrequest.dto.PagesDeliveredRequest;
 import com.sarat.bookrequest.dto.StatusRequest;
@@ -60,5 +61,11 @@ public class AdminRequestController {
     public ResponseEntity<AdminBookRequestResponse> updatePagesDelivered(
             @PathVariable Long id, @Valid @RequestBody PagesDeliveredRequest request) {
         return ResponseEntity.ok(requestService.updatePagesDelivered(id, request.pagesDelivered()));
+    }
+
+    @PatchMapping("/{id}/completed-date")
+    public ResponseEntity<AdminBookRequestResponse> updateCompletedDate(
+            @PathVariable Long id, @RequestBody CompletedDateRequest request) {
+        return ResponseEntity.ok(requestService.updateCompletedDate(id, request.completedDate()));
     }
 }
