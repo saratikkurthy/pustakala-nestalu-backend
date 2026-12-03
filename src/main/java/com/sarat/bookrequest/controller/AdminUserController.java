@@ -1,0 +1,53 @@
+package com.sarat.bookrequest.controller;
+
+import com.sarat.bookrequest.dto.CreateUserRequest;
+import com.sarat.bookrequest.dto.EnabledRequest;
+import com.sarat.bookrequest.dto.ResetPasswordRequest;
+import com.sarat.bookrequest.dto.UserResponse;
+import com.sarat.bookrequest.service.UserService;
+import jakarta.validation.Valid;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.List;
+
+/** Admin-only user management (enforced by SecurityConfig: /api/admin/**). */
+@RestController
+@RequestMapping("/api/admin/users")
+public class AdminUserController {
+
+    private final UserService userService;
+
+    public AdminUserController(UserService userService) {
+        this.userService = userService;
+    }
+
+    @PostMapping
+    public ResponseEntity<UserResponse> createUser(@Valid @RequestBody CreateUserRequest request) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(userService.createUser(request));
+    }
+
+    @GetMapping
+    public ResponseEntity<List<UserResponse>> listUsers() {
+        return ResponseEntity.ok(userService.listUsers());
+    }
+
+    @PatchMapping("/{id}/enabled")
+    public ResponseEntity<UserResponse> setEnabled(@PathVariable Long id,
+                                                   @Valid @RequestBody EnabledRequest request) {
+        return ResponseEntity.ok(userService.setEnabled(id, request.enabled()));
+    }
+
+    @PostMapping("/{id}/reset-password")
+    public ResponseEntity<UserResponse> resetPassword(@PathVariable Long id,
+                                                      @Valid @RequestBody ResetPasswordRequest request) {
+        return ResponseEntity.ok(userService.resetPassword(id, request.newPassword()));
+    }
+}

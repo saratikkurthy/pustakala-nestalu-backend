@@ -1,0 +1,19 @@
+package com.sarat.bookrequest.repository;
+
+import com.sarat.bookrequest.model.AppUser;
+import com.sarat.bookrequest.model.Role;
+import org.springframework.data.jpa.repository.JpaRepository;
+
+import java.util.List;
+import java.util.Optional;
+
+public interface AppUserRepository extends JpaRepository<AppUser, Long> {
+
+    Optional<AppUser> findByLoginId(String loginId);
+
+    boolean existsByLoginId(String loginId);
+
+    boolean existsByRole(Role role);
+
+    List<AppUser> findAllByOrderByCreatedAtAsc();
+}

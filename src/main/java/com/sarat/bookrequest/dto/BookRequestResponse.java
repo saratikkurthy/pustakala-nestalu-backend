@@ -1,0 +1,40 @@
+package com.sarat.bookrequest.dto;
+
+import com.sarat.bookrequest.model.BookRequest;
+
+import java.time.LocalDateTime;
+
+/** A user's own view of a book request. */
+public record BookRequestResponse(
+        Long id,
+        String personName,
+        String email,
+        String bookTitle,
+        LocalDateTime requestDate,
+        Integer pagesRequested,
+        int pagesDelivered,
+        String bookLink,
+        String notes,
+        String status,
+        LocalDateTime completedDate,
+        LocalDateTime createdAt,
+        LocalDateTime updatedAt
+) {
+    public static BookRequestResponse from(BookRequest request) {
+        return new BookRequestResponse(
+                request.getId(),
+                request.getPersonName(),
+                request.getEmail(),
+                request.getBookTitle(),
+                request.getRequestDate(),
+                request.getPagesRequested(),
+                request.getPagesDelivered(),
+                request.getBookLink(),
+                request.getNotes(),
+                request.getStatus().name(),
+                request.getCompletedDate(),
+                request.getCreatedAt(),
+                request.getUpdatedAt()
+        );
+    }
+}

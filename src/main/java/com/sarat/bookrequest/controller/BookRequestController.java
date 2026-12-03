@@ -1,0 +1,48 @@
+package com.sarat.bookrequest.controller;
+
+import com.sarat.bookrequest.dto.BookRequestResponse;
+import com.sarat.bookrequest.dto.CreateBookRequestRequest;
+import com.sarat.bookrequest.model.AppUser;
+import com.sarat.bookrequest.service.AuthService;
+import com.sarat.bookrequest.service.BookRequestService;
+import jakarta.validation.Valid;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.List;
+
+/** Book requests for the logged-in user (any role). */
+@RestController
+@RequestMapping("/api/requests")
+public class BookRequestController {
+
+    private final BookRequestService requestService;
+    private final AuthService authService;
+
+    public BookRequestController(BookRequestService requestService, AuthService authService) {
+        this.requestService = requestService;
+        this.authService = authService;
+    }
+
+    @PostMapping
+    public ResponseEntity<BookRequestResponse> createRequest(
+            Authentication authentication,
+            @Valid @RequestBody CreateBookRequestRequest request) {
+        AppUser user = authService.getUserByLoginId(authentication.getName());
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(requestService.createRequest(user, request));
+    }
+
+    /** Only the caller's own requests, newest first. */
+    @GetMapping("/mine")
+    public ResponseEntity<List<BookRequestResponse>> myRequests(Authentication authentication) {
+        AppUser user = authService.getUserByLoginId(authentication.getName());
+        return ResponseEntity.ok(requestService.myRequests(user));
+    }
+}

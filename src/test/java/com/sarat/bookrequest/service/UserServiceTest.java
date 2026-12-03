@@ -1,0 +1,131 @@
+package com.sarat.bookrequest.service;
+
+import com.sarat.bookrequest.dto.CreateUserRequest;
+import com.sarat.bookrequest.dto.UserResponse;
+import com.sarat.bookrequest.exception.BadRequestException;
+import com.sarat.bookrequest.exception.ConflictException;
+import com.sarat.bookrequest.exception.NotFoundException;
+import com.sarat.bookrequest.model.AppUser;
+import com.sarat.bookrequest.model.Role;
+import com.sarat.bookrequest.repository.AppUserRepository;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
+import org.springframework.security.crypto.password.PasswordEncoder;
+
+import java.util.List;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+@ExtendWith(MockitoExtension.class)
+@MockitoSettings(strictness = Strictness.LENIENT)
+class UserServiceTest {
+
+    @Mock
+    private AppUserRepository userRepository;
+
+    @Mock
+    private PasswordEncoder passwordEncoder;
+
+    @InjectMocks
+    private UserService userService;
+
+    private void stubEncoder() {
+        when(passwordEncoder.encode(anyString()))
+                .thenAnswer(inv -> "encoded:" + inv.getArgument(0));
+        when(userRepository.save(any(AppUser.class)))
+                .thenAnswer(inv -> inv.getArgument(0));
+    }
+
+    @Test
+    void createUser_encodesPasswordAndForcesChange() {
+        stubEncoder();
+        when(userRepository.existsByLoginId("ram")).thenReturn(false);
+
+        UserResponse response = userService.createUser(
+                new CreateUserRequest("ram", "Ram Kumar", "ram@example.com", "welcome1"));
+
+        assertEquals("ram", response.loginId());
+        assertEquals("USER", response.role());
+        assertTrue(response.enabled());
+        assertTrue(response.mustChangePassword());
+
+        ArgumentCaptor<AppUser> captor = ArgumentCaptor.forClass(AppUser.class);
+        verify(userRepository).save(captor.capture());
+        assertEquals("encoded:welcome1", captor.getValue().getPasswordHash());
+        assertEquals(Role.USER, captor.getValue().getRole());
+    }
+
+    @Test
+    void createUser_duplicateLoginId_throwsConflict() {
+        when(userRepository.existsByLoginId("ram")).thenReturn(true);
+
+        assertThrows(ConflictException.class, () -> userService.createUser(
+                new CreateUserRequest("ram", "Ram Kumar", "ram@example.com", "welcome1")));
+    }
+
+    @Test
+    void setEnabled_disablesUser() {
+        stubEncoder();
+        AppUser user = new AppUser("ram", "Ram Kumar", "ram@example.com", "hash", Role.USER);
+        when(userRepository.findById(1L)).thenReturn(Optional.of(user));
+
+        UserResponse response = userService.setEnabled(1L, false);
+
+        assertFalse(response.enabled());
+    }
+
+    @Test
+    void setEnabled_adminCannotBeDisabled() {
+        AppUser admin = new AppUser("admin", "Admin", "a@example.com", "hash", Role.ADMIN);
+        when(userRepository.findById(1L)).thenReturn(Optional.of(admin));
+
+        assertThrows(BadRequestException.class, () -> userService.setEnabled(1L, false));
+    }
+
+    @Test
+    void setEnabled_unknownUser_throwsNotFound() {
+        when(userRepository.findById(99L)).thenReturn(Optional.empty());
+
+        assertThrows(NotFoundException.class, () -> userService.setEnabled(99L, true));
+    }
+
+    @Test
+    void resetPassword_setsNewHashAndForcesChange() {
+        stubEncoder();
+        AppUser user = new AppUser("ram", "Ram Kumar", "ram@example.com", "oldhash", Role.USER);
+        user.setMustChangePassword(false);
+        when(userRepository.findById(1L)).thenReturn(Optional.of(user));
+
+        UserResponse response = userService.resetPassword(1L, "newpass1");
+
+        assertTrue(response.mustChangePassword());
+        assertEquals("encoded:newpass1", user.getPasswordHash());
+    }
+
+    @Test
+    void listUsers_mapsAllUsers() {
+        AppUser a = new AppUser("ram", "Ram", "r@example.com", "h", Role.USER);
+        AppUser b = new AppUser("sita", "Sita", "s@example.com", "h", Role.USER);
+        when(userRepository.findAllByOrderByCreatedAtAsc()).thenReturn(List.of(a, b));
+
+        List<UserResponse> users = userService.listUsers();
+
+        assertEquals(2, users.size());
+        assertEquals("ram", users.get(0).loginId());
+        assertEquals("sita", users.get(1).loginId());
+    }
+}

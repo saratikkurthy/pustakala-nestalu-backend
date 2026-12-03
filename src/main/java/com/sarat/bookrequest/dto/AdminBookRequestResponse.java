@@ -1,0 +1,48 @@
+package com.sarat.bookrequest.dto;
+
+import com.sarat.bookrequest.model.BookRequest;
+
+import java.time.LocalDateTime;
+
+/** Admin view of a book request — includes who requested it. */
+public record AdminBookRequestResponse(
+        Long id,
+        Long userId,
+        String requesterLoginId,
+        String requesterDisplayName,
+        String requesterEmail,
+        String personName,
+        String email,
+        String bookTitle,
+        LocalDateTime requestDate,
+        Integer pagesRequested,
+        int pagesDelivered,
+        String bookLink,
+        String notes,
+        String status,
+        LocalDateTime completedDate,
+        LocalDateTime createdAt,
+        LocalDateTime updatedAt
+) {
+    public static AdminBookRequestResponse from(BookRequest request) {
+        return new AdminBookRequestResponse(
+                request.getId(),
+                request.getUser().getId(),
+                request.getUser().getLoginId(),
+                request.getUser().getDisplayName(),
+                request.getUser().getEmail(),
+                request.getPersonName(),
+                request.getEmail(),
+                request.getBookTitle(),
+                request.getRequestDate(),
+                request.getPagesRequested(),
+                request.getPagesDelivered(),
+                request.getBookLink(),
+                request.getNotes(),
+                request.getStatus().name(),
+                request.getCompletedDate(),
+                request.getCreatedAt(),
+                request.getUpdatedAt()
+        );
+    }
+}
