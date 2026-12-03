@@ -326,6 +326,13 @@ public class BookRequestService {
         return AdminBookRequestResponse.from(requestRepository.save(request));
     }
 
+    /** Admin deletes a request (e.g. a duplicate entry). */
+    @Transactional
+    public void deleteRequest(Long id) {
+        BookRequest request = getRequest(id);
+        requestRepository.delete(request);
+    }
+
     /**
      * Bulk update: applies the non-null fields (status, pagesDelivered,
      * priority) to every listed request. Unknown ids are skipped.

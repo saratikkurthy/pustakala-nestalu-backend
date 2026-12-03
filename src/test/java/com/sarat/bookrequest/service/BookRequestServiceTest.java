@@ -536,6 +536,23 @@ class BookRequestServiceTest {
     }
 
     @Test
+    void deleteRequest_removesIt() {
+        BookRequest request = sampleRequest(300);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+
+        requestService.deleteRequest(1L);
+
+        verify(requestRepository).delete(request);
+    }
+
+    @Test
+    void deleteRequest_unknownId_throwsNotFound() {
+        when(requestRepository.findById(99L)).thenReturn(Optional.empty());
+
+        assertThrows(NotFoundException.class, () -> requestService.deleteRequest(99L));
+    }
+
+    @Test
     void dashboard_countsByStatusAndPages() {
         BookRequest a = sampleRequest(300);
         a.setPagesDelivered(120);
