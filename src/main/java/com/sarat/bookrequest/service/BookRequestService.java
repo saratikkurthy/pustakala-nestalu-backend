@@ -48,17 +48,20 @@ public class BookRequestService {
     private final EmailService emailService;
     private final RequestEventRepository eventRepository;
     private final RequestNoteRepository noteRepository;
+    private final NotificationService notificationService;
 
     public BookRequestService(BookRequestRepository requestRepository,
                               AppUserRepository userRepository,
                               EmailService emailService,
                               RequestEventRepository eventRepository,
-                              RequestNoteRepository noteRepository) {
+                              RequestNoteRepository noteRepository,
+                              NotificationService notificationService) {
         this.requestRepository = requestRepository;
         this.userRepository = userRepository;
         this.emailService = emailService;
         this.eventRepository = eventRepository;
         this.noteRepository = noteRepository;
+        this.notificationService = notificationService;
     }
 
     private void logEvent(BookRequest request, String type, String description) {
@@ -233,6 +236,9 @@ public class BookRequestService {
                 dto.notes());
         BookRequest saved = requestRepository.save(request);
         logEvent(saved, "CREATED", "Request created by " + user.getDisplayName());
+        notificationService.notify(NotificationService.NEW_REQUEST,
+                user.getDisplayName() + " requested \"" + saved.getBookTitle() + "\"",
+                saved.getId(), saved.getBookTitle(), user.getDisplayName());
         return toResponse(saved);
     }
 
@@ -709,6 +715,10 @@ public class BookRequestService {
                 request.getId(), "USER", user.getDisplayName(), text.trim()));
         logEvent(request, "NOTE_ADDED",
                 "Note added by " + user.getDisplayName() + ": " + preview(text));
+        notificationService.notify(NotificationService.NOTE_REPLY,
+                user.getDisplayName() + " replied on \"" + request.getBookTitle()
+                        + "\": \"" + preview(text) + "\"",
+                request.getId(), request.getBookTitle(), user.getDisplayName());
         String subject = "Pustakala Nestalu: reply on \"" + request.getBookTitle() + "\"";
         String body = "Namaste,\n\n"
                 + user.getDisplayName() + " replied on the book request \""
@@ -751,6 +761,10 @@ public class BookRequestService {
                 ? null : dto.notes().trim());
         BookRequest saved = requestRepository.save(request);
         logEvent(saved, "EDITED", "Details edited by user");
+        notificationService.notify(NotificationService.REQUEST_EDITED,
+                user.getDisplayName() + " edited their request for \""
+                        + saved.getBookTitle() + "\"",
+                saved.getId(), saved.getBookTitle(), user.getDisplayName());
         return toResponse(saved);
     }
 
@@ -768,6 +782,10 @@ public class BookRequestService {
         request.setDeleted(true);
         BookRequest saved = requestRepository.save(request);
         logEvent(saved, "DELETED", "Request cancelled by user");
+        notificationService.notify(NotificationService.REQUEST_CANCELLED,
+                user.getDisplayName() + " cancelled their request for \""
+                        + saved.getBookTitle() + "\"",
+                saved.getId(), saved.getBookTitle(), user.getDisplayName());
     }
 
     /** Recent meaningful updates across the caller's own requests. */

@@ -61,6 +61,9 @@ class BookRequestServiceTest {
     @Mock
     private com.sarat.bookrequest.repository.RequestNoteRepository noteRepository;
 
+    @Mock
+    private NotificationService notificationService;
+
     @InjectMocks
     private BookRequestService requestService;
 
@@ -1002,5 +1005,75 @@ class BookRequestServiceTest {
 
         assertEquals(1, d.overdueCount()); // only the open one counts
         assertEquals(1, d.overdueRequests().size());
+    }
+
+    @Test
+    void createRequest_notifiesAdminOfNewRequest() {
+        requestService.createRequest(user,
+                new CreateBookRequestRequest("Ram Kumar", "ram@example.com",
+                        "Gitagovinda", 300, null, null, null));
+
+        verify(notificationService).notify(
+                eq(NotificationService.NEW_REQUEST),
+                eq("Ram Kumar requested \"Gitagovinda\""),
+                any(), eq("Gitagovinda"), eq("Ram Kumar"));
+    }
+
+    @Test
+    void adminCreateRequest_doesNotNotifyAdmin() {
+        when(userRepository.findById(7L)).thenReturn(Optional.of(user));
+
+        requestService.adminCreateRequest(
+                new AdminCreateBookRequestRequest(7L, "Ram Kumar", "ram@example.com",
+                        "Gitagovinda", 300, null, null, null, null, null, null, null, null, null, null, null));
+
+        verify(notificationService, org.mockito.Mockito.never())
+                .notify(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void addMyNote_notifiesAdminOfReply() {
+        BookRequest request = sampleRequest(300);
+        ReflectionTestUtils.setField(request, "id", 1L);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+        when(noteRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(userRepository.findByRole(Role.ADMIN)).thenReturn(List.of());
+
+        requestService.addMyNote(user, 1L, "Please check page 10");
+
+        verify(notificationService).notify(
+                eq(NotificationService.NOTE_REPLY),
+                eq("Ram Kumar replied on \"Gitagovinda\": \"Please check page 10\""),
+                eq(1L), eq("Gitagovinda"), eq("Ram Kumar"));
+    }
+
+    @Test
+    void updateMyRequest_notifiesAdminOfEdit() {
+        BookRequest request = sampleRequest(300);
+        ReflectionTestUtils.setField(request, "id", 1L);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+
+        requestService.updateMyRequest(user, 1L,
+                new CreateBookRequestRequest("Ram Kumar", "ram@example.com",
+                        "Gitagovinda — Revised", 350, null, null, null));
+
+        verify(notificationService).notify(
+                eq(NotificationService.REQUEST_EDITED),
+                eq("Ram Kumar edited their request for \"Gitagovinda — Revised\""),
+                eq(1L), eq("Gitagovinda — Revised"), eq("Ram Kumar"));
+    }
+
+    @Test
+    void cancelMyRequest_notifiesAdminOfCancellation() {
+        BookRequest request = sampleRequest(300);
+        ReflectionTestUtils.setField(request, "id", 1L);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+
+        requestService.cancelMyRequest(user, 1L);
+
+        verify(notificationService).notify(
+                eq(NotificationService.REQUEST_CANCELLED),
+                eq("Ram Kumar cancelled their request for \"Gitagovinda\""),
+                eq(1L), eq("Gitagovinda"), eq("Ram Kumar"));
     }
 }
