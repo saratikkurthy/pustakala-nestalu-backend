@@ -110,6 +110,7 @@ class BookRequestServiceTest {
 
         assertEquals("COMPLETED", response.status());
         assertNotNull(response.completedDate());
+        assertEquals(300, response.pagesDelivered()); // auto-filled on completion
     }
 
     @Test
@@ -400,6 +401,8 @@ class BookRequestServiceTest {
         when(requestRepository.countByStatus(RequestStatus.REJECTED)).thenReturn(0L);
         when(userRepository.count()).thenReturn(5L);
         when(userRepository.countByEnabledTrue()).thenReturn(4L);
+        when(userRepository.findAllByOrderByCreatedAtAsc()).thenReturn(List.of(user));
+        when(requestRepository.findTop8ByOrderByCreatedAtDesc()).thenReturn(List.of(b, a));
 
         var d = requestService.dashboard();
 
@@ -410,5 +413,14 @@ class BookRequestServiceTest {
         assertEquals(220, d.totalPagesDelivered());
         assertEquals(5, d.totalUsers());
         assertEquals(4, d.activeUsers());
+        assertEquals(50, d.completionPercent());
+        assertEquals(55, d.pagesPercent());
+        assertEquals(1, d.users().size());
+        assertEquals("ram", d.users().get(0).loginId());
+        assertEquals(2, d.users().get(0).total());
+        assertEquals(1, d.users().get(0).completed());
+        assertEquals(2, d.recentRequests().size());
+        assertEquals(6, d.monthly().size());
+        assertEquals(2, d.monthly().get(5).count()); // both requested "now"
     }
 }

@@ -10,6 +10,9 @@ public interface BookRequestRepository extends JpaRepository<BookRequest, Long> 
 
     long countByStatus(RequestStatus status);
 
+    /** Most recently created requests (dashboard "recent" list). */
+    List<BookRequest> findTop8ByOrderByCreatedAtDesc();
+
     /** Admin work queue: oldest first (by request date, so backfilled
      *  entries with original dates slot into chronological order). */
     List<BookRequest> findAllByOrderByRequestDateAscCreatedAtAsc();

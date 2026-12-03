@@ -18,12 +18,14 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.YearMonth;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 @Service
 public class BookRequestService {
@@ -97,6 +99,9 @@ public class BookRequestService {
         RequestStatus status = dto.status() == null ? RequestStatus.NEW : dto.status();
         request.setStatus(status);
         if (status == RequestStatus.COMPLETED) {
+            if (delivered == 0 && dto.pagesRequested() != null) {
+                request.setPagesDelivered(dto.pagesRequested());
+            }
             request.setCompletedDate(dto.completedDate() != null
                     ? dto.completedDate().atStartOfDay()
                     : request.getRequestDate());
@@ -119,7 +124,8 @@ public class BookRequestService {
         return AdminBookRequestResponse.from(requestRepository.save(request));
     }
 
-    /** Admin dashboard: progress counts and page totals. */
+    /** Admin dashboard: progress counts, page totals, per-user summary,
+     *  recent requests and a 6-month trend. */
     @Transactional(readOnly = true)
     public DashboardResponse dashboard() {
         List<BookRequest> all = requestRepository.findAll();
@@ -129,16 +135,70 @@ public class BookRequestService {
         long pagesDelivered = all.stream()
                 .mapToLong(BookRequest::getPagesDelivered)
                 .sum();
+        long total = all.size();
+        long completedCount = requestRepository.countByStatus(RequestStatus.COMPLETED);
+        int completionPercent = total == 0 ? 0
+                : (int) Math.round(completedCount * 100.0 / total);
+        int pagesPercent = pagesRequested == 0 ? 0
+                : (int) Math.round(pagesDelivered * 100.0 / pagesRequested);
+
+        // Per-user summary (every user, even with zero requests).
+        Map<Long, List<BookRequest>> byUser = all.stream()
+                .collect(Collectors.groupingBy(r -> r.getUser().getId()));
+        List<DashboardResponse.UserSummary> users = userRepository
+                .findAllByOrderByCreatedAtAsc().stream()
+                .map(u -> {
+                    List<BookRequest> mine = byUser.getOrDefault(u.getId(), List.of());
+                    return new DashboardResponse.UserSummary(
+                            u.getLoginId(),
+                            u.getDisplayName(),
+                            mine.size(),
+                            countStatus(mine, RequestStatus.NEW),
+                            countStatus(mine, RequestStatus.IN_PROGRESS),
+                            countStatus(mine, RequestStatus.COMPLETED),
+                            countStatus(mine, RequestStatus.REJECTED),
+                            mine.stream().mapToLong(
+                                    r -> r.getPagesRequested() == null ? 0 : r.getPagesRequested()).sum(),
+                            mine.stream().mapToLong(BookRequest::getPagesDelivered).sum());
+                })
+                .toList();
+
+        // Last 6 calendar months (by request date), oldest first.
+        List<DashboardResponse.MonthCount> monthly = new ArrayList<>();
+        YearMonth current = YearMonth.now();
+        DateTimeFormatter monthFmt = DateTimeFormatter.ofPattern("yyyy-MM");
+        for (int i = 5; i >= 0; i--) {
+            YearMonth ym = current.minusMonths(i);
+            long count = all.stream()
+                    .filter(r -> YearMonth.from(r.getRequestDate()).equals(ym))
+                    .count();
+            monthly.add(new DashboardResponse.MonthCount(ym.format(monthFmt), count));
+        }
+
+        List<AdminBookRequestResponse> recent = requestRepository
+                .findTop8ByOrderByCreatedAtDesc().stream()
+                .map(AdminBookRequestResponse::from)
+                .toList();
+
         return new DashboardResponse(
-                all.size(),
+                total,
                 requestRepository.countByStatus(RequestStatus.NEW),
                 requestRepository.countByStatus(RequestStatus.IN_PROGRESS),
-                requestRepository.countByStatus(RequestStatus.COMPLETED),
+                completedCount,
                 requestRepository.countByStatus(RequestStatus.REJECTED),
                 pagesRequested,
                 pagesDelivered,
                 userRepository.count(),
-                userRepository.countByEnabledTrue());
+                userRepository.countByEnabledTrue(),
+                completionPercent,
+                pagesPercent,
+                users,
+                recent,
+                monthly);
+    }
+
+    private long countStatus(List<BookRequest> requests, RequestStatus status) {
+        return requests.stream().filter(r -> r.getStatus() == status).count();
     }
 
     @Transactional
@@ -147,6 +207,11 @@ public class BookRequestService {
         if (newStatus == RequestStatus.COMPLETED) {
             if (request.getStatus() != RequestStatus.COMPLETED) {
                 request.setCompletedDate(LocalDateTime.now());
+            }
+            // A completed book counts as fully delivered unless the admin
+            // adjusts the number afterwards.
+            if (request.getPagesRequested() != null) {
+                request.setPagesDelivered(request.getPagesRequested());
             }
         } else {
             request.setCompletedDate(null);
@@ -258,6 +323,9 @@ public class BookRequestService {
         request.setPagesDelivered(delivered);
         request.setStatus(status);
         if (status == RequestStatus.COMPLETED) {
+            if (delivered == 0 && pagesRequested != null) {
+                request.setPagesDelivered(pagesRequested);
+            }
             LocalDate completedDate = parseDate(value(row, columns, "completeddate"));
             request.setCompletedDate(completedDate != null
                     ? completedDate.atStartOfDay()
