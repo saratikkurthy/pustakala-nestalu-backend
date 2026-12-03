@@ -531,7 +531,7 @@ class BookRequestServiceTest {
         when(requestRepository.findById(1L)).thenReturn(Optional.of(a));
 
         var updated = requestService.bulkUpdate(new BulkUpdateRequest(
-                List.of(1L), RequestStatus.COMPLETED, null, null, null, null));
+                List.of(1L), RequestStatus.COMPLETED, null, null));
 
         assertEquals("COMPLETED", updated.get(0).status());
         assertEquals(300, updated.get(0).pagesDelivered());
