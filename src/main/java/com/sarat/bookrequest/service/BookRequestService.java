@@ -154,6 +154,7 @@ public class BookRequestService {
                             mine.size(),
                             countStatus(mine, RequestStatus.NEW),
                             countStatus(mine, RequestStatus.IN_PROGRESS),
+                            countStatus(mine, RequestStatus.OCR),
                             countStatus(mine, RequestStatus.COMPLETED),
                             countStatus(mine, RequestStatus.REJECTED),
                             mine.stream().mapToLong(
@@ -164,15 +165,50 @@ public class BookRequestService {
 
         // Last 6 calendar months (by request date), oldest first.
         List<DashboardResponse.MonthCount> monthly = new ArrayList<>();
+        List<DashboardResponse.MonthPages> monthlyPages = new ArrayList<>();
         YearMonth current = YearMonth.now();
         DateTimeFormatter monthFmt = DateTimeFormatter.ofPattern("yyyy-MM");
         for (int i = 5; i >= 0; i--) {
             YearMonth ym = current.minusMonths(i);
-            long count = all.stream()
+            List<BookRequest> inMonth = all.stream()
                     .filter(r -> YearMonth.from(r.getRequestDate()).equals(ym))
-                    .count();
-            monthly.add(new DashboardResponse.MonthCount(ym.format(monthFmt), count));
+                    .toList();
+            monthly.add(new DashboardResponse.MonthCount(ym.format(monthFmt), inMonth.size()));
+            monthlyPages.add(new DashboardResponse.MonthPages(
+                    ym.format(monthFmt),
+                    inMonth.stream().mapToLong(
+                            r -> r.getPagesRequested() == null ? 0 : r.getPagesRequested()).sum(),
+                    inMonth.stream().mapToLong(BookRequest::getPagesDelivered).sum()));
         }
+
+        // Average days from request to completion (completed with a date).
+        Double avgCompletionDays = all.stream()
+                .filter(r -> r.getStatus() == RequestStatus.COMPLETED
+                        && r.getCompletedDate() != null)
+                .mapToLong(r -> java.time.Duration.between(
+                        r.getRequestDate(), r.getCompletedDate()).toDays())
+                .average()
+                .stream().boxed().findFirst().orElse(null);
+
+        // Pages still to deliver on open (not completed/rejected) requests.
+        long pendingPages = all.stream()
+                .filter(r -> r.getStatus() == RequestStatus.NEW
+                        || r.getStatus() == RequestStatus.IN_PROGRESS
+                        || r.getStatus() == RequestStatus.OCR)
+                .mapToLong(r -> Math.max(0,
+                        (r.getPagesRequested() == null ? 0 : r.getPagesRequested())
+                                - r.getPagesDelivered()))
+                .sum();
+
+        // Oldest open requests (waiting longest).
+        List<AdminBookRequestResponse> oldestPending = all.stream()
+                .filter(r -> r.getStatus() == RequestStatus.NEW
+                        || r.getStatus() == RequestStatus.IN_PROGRESS
+                        || r.getStatus() == RequestStatus.OCR)
+                .sorted(java.util.Comparator.comparing(BookRequest::getRequestDate))
+                .limit(5)
+                .map(AdminBookRequestResponse::from)
+                .toList();
 
         List<AdminBookRequestResponse> recent = requestRepository
                 .findTop8ByOrderByCreatedAtDesc().stream()
@@ -183,6 +219,7 @@ public class BookRequestService {
                 total,
                 requestRepository.countByStatus(RequestStatus.NEW),
                 requestRepository.countByStatus(RequestStatus.IN_PROGRESS),
+                requestRepository.countByStatus(RequestStatus.OCR),
                 completedCount,
                 requestRepository.countByStatus(RequestStatus.REJECTED),
                 pagesRequested,
@@ -193,7 +230,11 @@ public class BookRequestService {
                 pagesPercent,
                 users,
                 recent,
-                monthly);
+                monthly,
+                monthlyPages,
+                avgCompletionDays,
+                pendingPages,
+                oldestPending);
     }
 
     private long countStatus(List<BookRequest> requests, RequestStatus status) {
@@ -433,7 +474,7 @@ public class BookRequestService {
             return RequestStatus.valueOf(v);
         } catch (IllegalArgumentException e) {
             throw new BadRequestException("status '" + s.trim()
-                    + "' is not valid (use NEW, IN_PROGRESS, REJECTED or COMPLETED).");
+                    + "' is not valid (use NEW, IN_PROGRESS, OCR, REJECTED or COMPLETED).");
         }
     }
 

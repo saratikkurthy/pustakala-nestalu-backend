@@ -143,6 +143,19 @@ class BookRequestServiceTest {
     }
 
     @Test
+    void updateStatus_toOcr_setsStatusAndClearsCompletedDate() {
+        BookRequest request = sampleRequest(300);
+        request.setStatus(RequestStatus.IN_PROGRESS);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+
+        AdminBookRequestResponse response =
+                requestService.updateStatus(1L, RequestStatus.OCR);
+
+        assertEquals("OCR", response.status());
+        assertNull(response.completedDate());
+    }
+
+    @Test
     void updateStatus_unknownId_throwsNotFound() {
         when(requestRepository.findById(99L)).thenReturn(Optional.empty());
 
@@ -458,9 +471,11 @@ class BookRequestServiceTest {
         BookRequest b = sampleRequest(100);
         b.setStatus(RequestStatus.COMPLETED);
         b.setPagesDelivered(100);
+        b.setCompletedDate(b.getRequestDate().plusDays(10));
         when(requestRepository.findAll()).thenReturn(List.of(a, b));
         when(requestRepository.countByStatus(RequestStatus.NEW)).thenReturn(1L);
         when(requestRepository.countByStatus(RequestStatus.IN_PROGRESS)).thenReturn(0L);
+        when(requestRepository.countByStatus(RequestStatus.OCR)).thenReturn(0L);
         when(requestRepository.countByStatus(RequestStatus.COMPLETED)).thenReturn(1L);
         when(requestRepository.countByStatus(RequestStatus.REJECTED)).thenReturn(0L);
         when(userRepository.count()).thenReturn(5L);
@@ -472,6 +487,7 @@ class BookRequestServiceTest {
 
         assertEquals(2, d.totalRequests());
         assertEquals(1, d.notStarted());
+        assertEquals(0, d.ocr());
         assertEquals(1, d.completed());
         assertEquals(400, d.totalPagesRequested());
         assertEquals(220, d.totalPagesDelivered());
@@ -486,5 +502,11 @@ class BookRequestServiceTest {
         assertEquals(2, d.recentRequests().size());
         assertEquals(6, d.monthly().size());
         assertEquals(2, d.monthly().get(5).count()); // both requested "now"
+        assertEquals(6, d.monthlyPages().size());
+        assertEquals(400, d.monthlyPages().get(5).pagesRequested());
+        assertEquals(220, d.monthlyPages().get(5).pagesDelivered());
+        assertEquals(180, d.pendingPages()); // a: 300 requested - 120 delivered
+        assertEquals(10.0, d.avgCompletionDays());
+        assertEquals(1, d.oldestPending().size()); // only a is open
     }
 }

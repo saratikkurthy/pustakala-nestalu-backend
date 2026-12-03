@@ -8,6 +8,7 @@ public record DashboardResponse(
         long totalRequests,
         long notStarted,
         long inProgress,
+        long ocr,
         long completed,
         long rejected,
         long totalPagesRequested,
@@ -18,7 +19,11 @@ public record DashboardResponse(
         int pagesPercent,
         List<UserSummary> users,
         List<AdminBookRequestResponse> recentRequests,
-        List<MonthCount> monthly
+        List<MonthCount> monthly,
+        List<MonthPages> monthlyPages,
+        Double avgCompletionDays,
+        long pendingPages,
+        List<AdminBookRequestResponse> oldestPending
 ) {
     /** One row of the per-user progress table. */
     public record UserSummary(
@@ -27,6 +32,7 @@ public record DashboardResponse(
             long total,
             long notStarted,
             long inProgress,
+            long ocr,
             long completed,
             long rejected,
             long pagesRequested,
@@ -36,5 +42,9 @@ public record DashboardResponse(
 
     /** Requests received in one calendar month (by request date). */
     public record MonthCount(String month, long count) {
+    }
+
+    /** Pages requested vs delivered for requests of one calendar month. */
+    public record MonthPages(String month, long pagesRequested, long pagesDelivered) {
     }
 }
