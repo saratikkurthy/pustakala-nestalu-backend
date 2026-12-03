@@ -11,6 +11,7 @@ import com.sarat.bookrequest.dto.NoteResponse;
 import com.sarat.bookrequest.dto.RequestEventResponse;
 import com.sarat.bookrequest.dto.RequestSummaryResponse;
 import com.sarat.bookrequest.dto.UpdateBookRequestRequest;
+import com.sarat.bookrequest.dto.UserUpdateResponse;
 import com.sarat.bookrequest.exception.BadRequestException;
 import com.sarat.bookrequest.exception.ConflictException;
 import com.sarat.bookrequest.exception.NotFoundException;
@@ -169,6 +170,9 @@ public class BookRequestService {
         if (dto.dueDate() != null) {
             request.setDueDate(dto.dueDate().atStartOfDay());
         }
+        if (dto.coverImageUrl() != null && !dto.coverImageUrl().isBlank()) {
+            request.setCoverImageUrl(dto.coverImageUrl().trim());
+        }
         BookRequest saved = requestRepository.save(request);
         logEvent(saved, "CREATED", "Request added by admin for " + user.getDisplayName());
         return AdminBookRequestResponse.from(saved);
@@ -315,6 +319,21 @@ public class BookRequestService {
                 .map(AdminBookRequestResponse::from)
                 .toList();
 
+        // Stale: open requests untouched for 14+ days, stalest first.
+        LocalDateTime staleBefore = now.minusDays(14);
+        List<BookRequest> stale = all.stream()
+                .filter(r -> (r.getStatus() == RequestStatus.NEW
+                        || r.getStatus() == RequestStatus.IN_PROGRESS
+                        || r.getStatus() == RequestStatus.OCR)
+                        && r.getUpdatedAt() != null
+                        && r.getUpdatedAt().isBefore(staleBefore))
+                .sorted(java.util.Comparator.comparing(BookRequest::getUpdatedAt))
+                .toList();
+        List<AdminBookRequestResponse> staleRequests = stale.stream()
+                .limit(8)
+                .map(AdminBookRequestResponse::from)
+                .toList();
+
         List<AdminBookRequestResponse> recent = requestRepository
                 .findTop8ByOrderByCreatedAtDesc().stream()
                 .map(AdminBookRequestResponse::from)
@@ -343,7 +362,9 @@ public class BookRequestService {
                 overdue.size(),
                 overdueRequests,
                 dueThisWeek,
-                updatedToday);
+                updatedToday,
+                stale.size(),
+                staleRequests);
     }
 
     private long countStatus(List<BookRequest> requests, RequestStatus status) {
@@ -394,6 +415,8 @@ public class BookRequestService {
             request.setPriority(dto.priority());
         }
         request.setDueDate(dto.dueDate() == null ? null : dto.dueDate().atStartOfDay());
+        request.setCoverImageUrl(dto.coverImageUrl() == null || dto.coverImageUrl().isBlank()
+                ? null : dto.coverImageUrl().trim());
         BookRequest saved = requestRepository.save(request);
         boolean logged = false;
         if (status != oldStatus) {
@@ -512,6 +535,23 @@ public class BookRequestService {
         }
         return noteRepository.findByRequestIdOrderByCreatedAtDesc(id).stream()
                 .map(NoteResponse::from)
+                .toList();
+    }
+
+    /** Recent meaningful updates across the caller's own requests. */
+    @Transactional(readOnly = true)
+    public List<UserUpdateResponse> myUpdates(AppUser user) {
+        List<Long> ids = requestRepository.findByUserIdOrderByCreatedAtDesc(user.getId())
+                .stream().map(BookRequest::getId).toList();
+        if (ids.isEmpty()) {
+            return List.of();
+        }
+        java.util.Set<String> meaningful = java.util.Set.of(
+                "STATUS_CHANGED", "PAGES_UPDATED", "NOTE_ADDED", "PRIORITY_CHANGED");
+        return eventRepository.findByRequestIdInOrderByCreatedAtDesc(ids).stream()
+                .filter(e -> meaningful.contains(e.getEventType()))
+                .limit(15)
+                .map(UserUpdateResponse::from)
                 .toList();
     }
 
@@ -712,6 +752,10 @@ public class BookRequestService {
         LocalDate dueDate = parseDate(value(row, columns, "duedate"));
         if (dueDate != null) {
             request.setDueDate(dueDate.atStartOfDay());
+        }
+        String coverImageUrl = value(row, columns, "coverimageurl");
+        if (coverImageUrl != null && !coverImageUrl.isBlank()) {
+            request.setCoverImageUrl(coverImageUrl.trim());
         }
         BookRequest saved = requestRepository.save(request);
         logEvent(saved, "CREATED", "Request imported from CSV for " + user.getDisplayName());

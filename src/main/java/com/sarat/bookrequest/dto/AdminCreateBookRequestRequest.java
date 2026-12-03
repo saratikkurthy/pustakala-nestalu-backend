@@ -32,6 +32,7 @@ public record AdminCreateBookRequestRequest(
         LocalDate completedDate,
         Boolean priority,
         LocalDate dueDate,
-        Boolean force
+        Boolean force,
+        @Size(max = 1000, message = "coverImageUrl must be at most 1000 characters") String coverImageUrl
 ) {
 }

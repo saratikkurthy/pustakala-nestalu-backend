@@ -8,4 +8,6 @@ import java.util.List;
 public interface RequestEventRepository extends JpaRepository<RequestEvent, Long> {
 
     List<RequestEvent> findByRequestIdOrderByCreatedAtDesc(Long requestId);
+
+    List<RequestEvent> findByRequestIdInOrderByCreatedAtDesc(java.util.List<Long> requestIds);
 }

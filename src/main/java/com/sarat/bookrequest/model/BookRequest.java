@@ -64,6 +64,9 @@ public class BookRequest {
 
     private LocalDateTime dueDate;
 
+    @Column(length = 1000)
+    private String coverImageUrl;
+
     @Column(nullable = false, updatable = false)
     private LocalDateTime createdAt;
 
@@ -207,6 +210,14 @@ public class BookRequest {
 
     public void setDueDate(LocalDateTime dueDate) {
         this.dueDate = dueDate;
+    }
+
+    public String getCoverImageUrl() {
+        return coverImageUrl;
+    }
+
+    public void setCoverImageUrl(String coverImageUrl) {
+        this.coverImageUrl = coverImageUrl;
     }
 
     public LocalDateTime getCreatedAt() {

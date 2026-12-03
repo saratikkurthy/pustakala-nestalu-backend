@@ -4,6 +4,7 @@ import com.sarat.bookrequest.dto.BookRequestResponse;
 import com.sarat.bookrequest.dto.CreateBookRequestRequest;
 import com.sarat.bookrequest.dto.NoteResponse;
 import com.sarat.bookrequest.dto.RequestSummaryResponse;
+import com.sarat.bookrequest.dto.UserUpdateResponse;
 import com.sarat.bookrequest.model.AppUser;
 import com.sarat.bookrequest.service.AuthService;
 import com.sarat.bookrequest.service.BookRequestService;
@@ -61,5 +62,12 @@ public class BookRequestController {
                                                       @PathVariable Long id) {
         AppUser user = authService.getUserByLoginId(authentication.getName());
         return ResponseEntity.ok(requestService.myNotes(user, id));
+    }
+
+    /** Recent updates across the caller's own requests. */
+    @GetMapping("/updates")
+    public ResponseEntity<List<UserUpdateResponse>> myUpdates(Authentication authentication) {
+        AppUser user = authService.getUserByLoginId(authentication.getName());
+        return ResponseEntity.ok(requestService.myUpdates(user));
     }
 }

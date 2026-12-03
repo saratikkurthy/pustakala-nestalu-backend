@@ -24,6 +24,7 @@ public record UpdateBookRequestRequest(
         RequestStatus status,
         LocalDate completedDate,
         Boolean priority,
-        LocalDate dueDate
+        LocalDate dueDate,
+        @Size(max = 1000, message = "coverImageUrl must be at most 1000 characters") String coverImageUrl
 ) {
 }

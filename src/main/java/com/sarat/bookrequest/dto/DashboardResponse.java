@@ -27,7 +27,9 @@ public record DashboardResponse(
         long overdueCount,
         List<AdminBookRequestResponse> overdueRequests,
         List<AdminBookRequestResponse> dueThisWeek,
-        List<AdminBookRequestResponse> updatedToday
+        List<AdminBookRequestResponse> updatedToday,
+        long staleCount,
+        List<AdminBookRequestResponse> staleRequests
 ) {
     /** One row of the per-user progress table. */
     public record UserSummary(

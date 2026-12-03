@@ -20,7 +20,8 @@ public record BookRequestResponse(
         LocalDateTime createdAt,
         LocalDateTime updatedAt,
         boolean priority,
-        LocalDateTime dueDate
+        LocalDateTime dueDate,
+        String coverImageUrl
 ) {
     public static BookRequestResponse from(BookRequest request) {
         return new BookRequestResponse(
@@ -38,7 +39,8 @@ public record BookRequestResponse(
                 request.getCreatedAt(),
                 request.getUpdatedAt(),
                 request.isPriority(),
-                request.getDueDate()
+                request.getDueDate(),
+                request.getCoverImageUrl()
         );
     }
 }
