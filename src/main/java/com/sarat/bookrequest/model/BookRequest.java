@@ -55,7 +55,9 @@ public class BookRequest {
     @Column(nullable = false, length = 20)
     private RequestStatus status = RequestStatus.NEW;
 
-    @Column(nullable = false)
+    // columnDefinition carries a DB default so Hibernate can add this
+    // NOT NULL column to a table that already has rows.
+    @Column(nullable = false, columnDefinition = "boolean not null default false")
     private boolean priority = false;
 
     private LocalDateTime completedDate;
