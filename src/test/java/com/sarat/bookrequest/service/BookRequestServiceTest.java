@@ -647,6 +647,7 @@ class BookRequestServiceTest {
         assertEquals("OCR started today", note.text());
         assertEquals("Admin", note.authorName());
         verify(eventRepository).save(any());
+        verify(emailService).sendNoteEmail(request, "OCR started today");
     }
 
     @Test

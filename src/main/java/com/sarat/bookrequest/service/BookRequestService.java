@@ -566,6 +566,7 @@ public class BookRequestService {
             preview = preview.substring(0, 120) + "…";
         }
         logEvent(request, "NOTE_ADDED", "Note added: " + preview);
+        emailService.sendNoteEmail(request, text.trim());
         return NoteResponse.from(saved);
     }
 

@@ -51,6 +51,20 @@ public class EmailService {
         }
     }
 
+    /** Notify the requester that the admin left a note on their book. */
+    @Async
+    public void sendNoteEmail(BookRequest request, String noteText) {
+        String subject = "Pustakala Nestalu: new note on \"" + request.getBookTitle() + "\"";
+        String body = "Namaste " + request.getPersonName() + ",\n\n"
+                + "The admin has left a note on your book request \""
+                + request.getBookTitle() + "\":\n\n"
+                + "\"" + noteText + "\"\n\n"
+                + "You can see it on the Pustakala Nestalu website under "
+                + "\"My Requests\" → \"Admin Notes\".\n\n"
+                + "— Pustakala Nestalu\n";
+        sendEmail(request.getEmail(), subject, body);
+    }
+
     /** Notify the requester that their book's status changed. */
     @Async
     public void sendStatusEmail(BookRequest request, String oldStatus, String newStatus) {
