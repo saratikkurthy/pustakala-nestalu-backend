@@ -826,10 +826,10 @@ class BookRequestServiceTest {
 
     @Test
     void updateMyRequest_notOwnNotFound() {
-        BookRequest request = sampleRequest(300);
         AppUser other = new AppUser("other", "Other User", "other@example.com", "hash", Role.USER);
         ReflectionTestUtils.setField(other, "id", 99L);
-        request.setUser(other);
+        BookRequest request = new BookRequest(other, "Other User", "other@example.com",
+                "Gitagovinda", 300, null, null);
         when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
 
         assertThrows(NotFoundException.class, () -> requestService.updateMyRequest(
