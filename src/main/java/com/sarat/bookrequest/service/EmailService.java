@@ -10,10 +10,21 @@ import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+
 /**
- * Sends the "your book is ready" email when a request is completed.
- * Mail is optional: if MAIL_HOST / MAIL_FROM are not configured the
- * send is skipped (logged), so the app runs fine without SMTP.
+ * Sends notification emails (completion, status change, admin note).
+ * Mail is optional: if neither SMTP (MAIL_HOST / MAIL_FROM) nor the
+ * Brevo HTTPS API (BREVO_API_KEY) is configured, sends are skipped
+ * (logged), so the app runs fine without mail.
+ *
+ * Brevo is preferred when its key is set: some hosts (e.g. Render's
+ * free tier) block outbound SMTP ports, while the Brevo API works
+ * over HTTPS (port 443).
  */
 @Service
 public class EmailService {
@@ -22,67 +33,148 @@ public class EmailService {
 
     private final ObjectProvider<JavaMailSender> mailSenderProvider;
     private final String fromAddress;
+    private final String brevoApiKey;
+    private final HttpClient httpClient;
 
     public EmailService(ObjectProvider<JavaMailSender> mailSenderProvider,
-                        @Value("${app.mail.from:}") String fromAddress) {
+                        @Value("${app.mail.from:}") String fromAddress,
+                        @Value("${app.mail.brevo-api-key:}") String brevoApiKey) {
         this.mailSenderProvider = mailSenderProvider;
         this.fromAddress = fromAddress;
+        this.brevoApiKey = brevoApiKey;
+        this.httpClient = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(10))
+                .build();
     }
 
-    /** Generic plain-text email; silently skipped when mail is not configured. */
-    @Async
-    public void sendEmail(String to, String subject, String body) {
+    boolean brevoConfigured() {
+        return brevoApiKey != null && !brevoApiKey.isBlank();
+    }
+
+    boolean mailConfigured() {
+        return fromAddress != null && !fromAddress.isBlank()
+                && (brevoConfigured() || mailSenderProvider.getIfAvailable() != null);
+    }
+
+    /**
+     * Deliver one plain-text email via Brevo (preferred) or SMTP.
+     * Returns null on success, otherwise a human-readable error.
+     */
+    String deliver(String to, String subject, String body) {
+        if (to == null || to.isBlank()) {
+            return "No recipient email address.";
+        }
+        if (fromAddress == null || fromAddress.isBlank()) {
+            return "MAIL_FROM is not set on the server.";
+        }
+        if (brevoConfigured()) {
+            return sendViaBrevo(to, subject, body);
+        }
+        JavaMailSender sender = mailSenderProvider.getIfAvailable();
+        if (sender == null) {
+            return "Mail is not configured (set BREVO_API_KEY, or MAIL_HOST + MAIL_FROM).";
+        }
         try {
-            JavaMailSender sender = mailSenderProvider.getIfAvailable();
-            if (sender == null || fromAddress == null || fromAddress.isBlank()
-                    || to == null || to.isBlank()) {
-                log.info("Mail not configured; skipping email '{}' to {}", subject, to);
-                return;
-            }
             SimpleMailMessage message = new SimpleMailMessage();
             message.setFrom(fromAddress);
             message.setTo(to);
             message.setSubject(subject);
             message.setText(body);
             sender.send(message);
-            log.info("Email '{}' sent to {}", subject, to);
+            return null;
         } catch (Exception e) {
-            log.warn("Could not send email '{}' to {}: {}", subject, to, e.getMessage());
+            return e.getMessage();
+        }
+    }
+
+    private String sendViaBrevo(String to, String subject, String body) {
+        try {
+            String json = "{\"sender\":{\"email\":\"" + jsonEscape(fromAddress) + "\"},"
+                    + "\"to\":[{\"email\":\"" + jsonEscape(to) + "\"}],"
+                    + "\"subject\":\"" + jsonEscape(subject) + "\","
+                    + "\"textContent\":\"" + jsonEscape(body) + "\"}";
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create("https://api.brevo.com/v3/smtp/email"))
+                    .timeout(Duration.ofSeconds(15))
+                    .header("api-key", brevoApiKey)
+                    .header("Content-Type", "application/json")
+                    .header("Accept", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(json))
+                    .build();
+            HttpResponse<String> response =
+                    httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() >= 200 && response.statusCode() < 300) {
+                return null;
+            }
+            return "Brevo API error (HTTP " + response.statusCode() + "): " + response.body();
+        } catch (Exception e) {
+            return "Brevo send failed: " + e.getMessage();
+        }
+    }
+
+    static String jsonEscape(String s) {
+        StringBuilder out = new StringBuilder(s.length() + 16);
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '"' -> out.append("\\\"");
+                case '\\' -> out.append("\\\\");
+                case '\n' -> out.append("\\n");
+                case '\r' -> out.append("\\r");
+                case '\t' -> out.append("\\t");
+                default -> {
+                    if (c < 0x20) {
+                        out.append(String.format("\\u%04x", (int) c));
+                    } else {
+                        out.append(c);
+                    }
+                }
+            }
+        }
+        return out.toString();
+    }
+
+    /** Generic plain-text email; silently skipped when mail is not configured. */
+    @Async
+    public void sendEmail(String to, String subject, String body) {
+        if (!mailConfigured()) {
+            log.info("Mail not configured; skipping email '{}' to {}", subject, to);
+            return;
+        }
+        String error = deliver(to, subject, body);
+        if (error == null) {
+            log.info("Email '{}' sent to {}", subject, to);
+        } else {
+            log.warn("Could not send email '{}' to {}: {}", subject, to, error);
         }
     }
 
     /**
      * Synchronous test send for the admin "Send test email" button.
      * Returns a human-readable result: success, not-configured, or the
-     * SMTP error (e.g. bad app password) so setup problems are visible
-     * in the UI instead of only in server logs.
+     * exact send error so setup problems are visible in the UI
+     * instead of only in server logs.
      */
     public String sendTestEmail(String to) {
-        JavaMailSender sender = mailSenderProvider.getIfAvailable();
-        if (sender == null || fromAddress == null || fromAddress.isBlank()) {
+        if (!mailConfigured()) {
             return "Mail is not configured on the server "
-                    + "(MAIL_HOST / MAIL_FROM environment variables are missing).";
+                    + "(set BREVO_API_KEY, or MAIL_HOST + MAIL_FROM).";
         }
         if (to == null || to.isBlank()) {
             return "No recipient email address is available for the test.";
         }
-        try {
-            SimpleMailMessage message = new SimpleMailMessage();
-            message.setFrom(fromAddress);
-            message.setTo(to);
-            message.setSubject("Pustakala Nestalu — test email");
-            message.setText("Namaste,\n\n"
-                    + "This is a test email from Pustakala Nestalu. "
-                    + "If you received it, email notifications (status changes, "
-                    + "admin notes, completions) are working.\n\n"
-                    + "— Pustakala Nestalu\n");
-            sender.send(message);
+        String error = deliver(to, "Pustakala Nestalu — test email",
+                "Namaste,\n\n"
+                        + "This is a test email from Pustakala Nestalu. "
+                        + "If you received it, email notifications (status changes, "
+                        + "admin notes, completions) are working.\n\n"
+                        + "— Pustakala Nestalu\n");
+        if (error == null) {
             log.info("Test email sent to {}", to);
             return "Test email sent to " + to + ". Check the inbox (and spam folder).";
-        } catch (Exception e) {
-            log.warn("Test email to {} failed: {}", to, e.getMessage());
-            return "Sending failed: " + e.getMessage();
         }
+        log.warn("Test email to {} failed: {}", to, error);
+        return "Sending failed: " + error;
     }
 
     /** Notify the requester that the admin left a note on their book. */
@@ -119,8 +211,7 @@ public class EmailService {
     @Async
     public void sendCompletionEmail(BookRequest request) {
         try {
-            JavaMailSender sender = mailSenderProvider.getIfAvailable();
-            if (sender == null || fromAddress == null || fromAddress.isBlank()) {
+            if (!mailConfigured()) {
                 log.info("Mail not configured; skipping completion email for request {}",
                         request.getId());
                 return;
@@ -129,10 +220,6 @@ public class EmailService {
             if (to == null || to.isBlank()) {
                 return;
             }
-            SimpleMailMessage message = new SimpleMailMessage();
-            message.setFrom(fromAddress);
-            message.setTo(to);
-            message.setSubject("Your book request is completed: " + request.getBookTitle());
             StringBuilder body = new StringBuilder();
             body.append("Namaste ").append(request.getPersonName()).append(",\n\n");
             body.append("Your book request \"").append(request.getBookTitle())
@@ -145,9 +232,15 @@ public class EmailService {
                 body.append(" of ").append(request.getPagesRequested());
             }
             body.append("\n\nThank you,\nPustakala Nestalu\n");
-            message.setText(body.toString());
-            sender.send(message);
-            log.info("Completion email sent for request {} to {}", request.getId(), to);
+            String error = deliver(to,
+                    "Your book request is completed: " + request.getBookTitle(),
+                    body.toString());
+            if (error == null) {
+                log.info("Completion email sent for request {} to {}", request.getId(), to);
+            } else {
+                log.warn("Could not send completion email for request {}: {}",
+                        request.getId(), error);
+            }
         } catch (Exception e) {
             // Never fail the request update because of mail problems.
             log.warn("Could not send completion email for request {}: {}",

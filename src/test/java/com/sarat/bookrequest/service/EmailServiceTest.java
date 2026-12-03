@@ -11,6 +11,7 @@ import org.springframework.mail.MailAuthenticationException;
 import org.springframework.mail.SimpleMailMessage;
 import org.springframework.mail.javamail.JavaMailSender;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
@@ -30,7 +31,7 @@ class EmailServiceTest {
     @Test
     void sendTestEmail_success() {
         when(mailSenderProvider.getIfAvailable()).thenReturn(mailSender);
-        EmailService service = new EmailService(mailSenderProvider, "from@example.com");
+        EmailService service = new EmailService(mailSenderProvider, "from@example.com", "");
 
         String result = service.sendTestEmail("admin@example.com");
 
@@ -41,7 +42,7 @@ class EmailServiceTest {
     @Test
     void sendTestEmail_notConfigured() {
         when(mailSenderProvider.getIfAvailable()).thenReturn(null);
-        EmailService service = new EmailService(mailSenderProvider, "from@example.com");
+        EmailService service = new EmailService(mailSenderProvider, "from@example.com", "");
 
         String result = service.sendTestEmail("admin@example.com");
 
@@ -53,11 +54,25 @@ class EmailServiceTest {
         when(mailSenderProvider.getIfAvailable()).thenReturn(mailSender);
         doThrow(new MailAuthenticationException("535 Username and Password not accepted"))
                 .when(mailSender).send(any(SimpleMailMessage.class));
-        EmailService service = new EmailService(mailSenderProvider, "from@example.com");
+        EmailService service = new EmailService(mailSenderProvider, "from@example.com", "");
 
         String result = service.sendTestEmail("admin@example.com");
 
         assertTrue(result.startsWith("Sending failed:"));
         assertTrue(result.contains("535"));
+    }
+
+    @Test
+    void sendTestEmail_brevoKeyWithoutFrom_notConfigured() {
+        EmailService service = new EmailService(mailSenderProvider, "", "xkeysib-test");
+
+        String result = service.sendTestEmail("admin@example.com");
+
+        assertTrue(result.contains("not configured"));
+    }
+
+    @Test
+    void jsonEscape_escapesQuotesAndNewlines() {
+        assertEquals("a\\\"b\\\\c\\nd", EmailService.jsonEscape("a\"b\\c\nd"));
     }
 }
