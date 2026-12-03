@@ -22,7 +22,8 @@ public record AdminBookRequestResponse(
         String status,
         LocalDateTime completedDate,
         LocalDateTime createdAt,
-        LocalDateTime updatedAt
+        LocalDateTime updatedAt,
+        boolean priority
 ) {
     public static AdminBookRequestResponse from(BookRequest request) {
         return new AdminBookRequestResponse(
@@ -42,7 +43,8 @@ public record AdminBookRequestResponse(
                 request.getStatus().name(),
                 request.getCompletedDate(),
                 request.getCreatedAt(),
-                request.getUpdatedAt()
+                request.getUpdatedAt(),
+                request.isPriority()
         );
     }
 }

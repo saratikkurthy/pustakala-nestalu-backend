@@ -1,0 +1,70 @@
+package com.sarat.bookrequest.service;
+
+import com.sarat.bookrequest.model.BookRequest;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.mail.SimpleMailMessage;
+import org.springframework.mail.javamail.JavaMailSender;
+import org.springframework.scheduling.annotation.Async;
+import org.springframework.stereotype.Service;
+
+/**
+ * Sends the "your book is ready" email when a request is completed.
+ * Mail is optional: if MAIL_HOST / MAIL_FROM are not configured the
+ * send is skipped (logged), so the app runs fine without SMTP.
+ */
+@Service
+public class EmailService {
+
+    private static final Logger log = LoggerFactory.getLogger(EmailService.class);
+
+    private final ObjectProvider<JavaMailSender> mailSenderProvider;
+    private final String fromAddress;
+
+    public EmailService(ObjectProvider<JavaMailSender> mailSenderProvider,
+                        @Value("${app.mail.from:}") String fromAddress) {
+        this.mailSenderProvider = mailSenderProvider;
+        this.fromAddress = fromAddress;
+    }
+
+    @Async
+    public void sendCompletionEmail(BookRequest request) {
+        try {
+            JavaMailSender sender = mailSenderProvider.getIfAvailable();
+            if (sender == null || fromAddress == null || fromAddress.isBlank()) {
+                log.info("Mail not configured; skipping completion email for request {}",
+                        request.getId());
+                return;
+            }
+            String to = request.getEmail();
+            if (to == null || to.isBlank()) {
+                return;
+            }
+            SimpleMailMessage message = new SimpleMailMessage();
+            message.setFrom(fromAddress);
+            message.setTo(to);
+            message.setSubject("Your book request is completed: " + request.getBookTitle());
+            StringBuilder body = new StringBuilder();
+            body.append("Namaste ").append(request.getPersonName()).append(",\n\n");
+            body.append("Your book request \"").append(request.getBookTitle())
+                    .append("\" has been completed on Pustakala Nestalu.\n");
+            if (request.getBookLink() != null && !request.getBookLink().isBlank()) {
+                body.append("\nBook link: ").append(request.getBookLink()).append("\n");
+            }
+            body.append("\nPages delivered: ").append(request.getPagesDelivered());
+            if (request.getPagesRequested() != null) {
+                body.append(" of ").append(request.getPagesRequested());
+            }
+            body.append("\n\nThank you,\nPustakala Nestalu\n");
+            message.setText(body.toString());
+            sender.send(message);
+            log.info("Completion email sent for request {} to {}", request.getId(), to);
+        } catch (Exception e) {
+            // Never fail the request update because of mail problems.
+            log.warn("Could not send completion email for request {}: {}",
+                    request.getId(), e.getMessage());
+        }
+    }
+}

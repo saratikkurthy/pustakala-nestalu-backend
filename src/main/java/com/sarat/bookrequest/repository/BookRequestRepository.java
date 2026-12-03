@@ -20,6 +20,9 @@ public interface BookRequestRepository extends JpaRepository<BookRequest, Long> 
      *  entries with original dates slot into chronological order). */
     List<BookRequest> findAllByOrderByRequestDateAscCreatedAtAsc();
 
+    /** Admin work queue with priority requests pinned first. */
+    List<BookRequest> findAllByOrderByPriorityDescRequestDateAscCreatedAtAsc();
+
     /** A user's own requests: newest first. */
     List<BookRequest> findByUserIdOrderByCreatedAtDesc(Long userId);
 }

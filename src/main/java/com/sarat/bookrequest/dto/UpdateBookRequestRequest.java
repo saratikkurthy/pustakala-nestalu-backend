@@ -22,6 +22,7 @@ public record UpdateBookRequestRequest(
         @Size(max = 2000, message = "notes must be at most 2000 characters") String notes,
         LocalDate requestDate,
         RequestStatus status,
-        LocalDate completedDate
+        LocalDate completedDate,
+        Boolean priority
 ) {
 }

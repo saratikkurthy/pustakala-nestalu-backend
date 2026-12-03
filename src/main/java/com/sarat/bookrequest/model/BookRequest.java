@@ -55,6 +55,9 @@ public class BookRequest {
     @Column(nullable = false, length = 20)
     private RequestStatus status = RequestStatus.NEW;
 
+    @Column(nullable = false)
+    private boolean priority = false;
+
     private LocalDateTime completedDate;
 
     @Column(nullable = false, updatable = false)
@@ -176,6 +179,14 @@ public class BookRequest {
 
     public void setStatus(RequestStatus status) {
         this.status = status;
+    }
+
+    public boolean isPriority() {
+        return priority;
+    }
+
+    public void setPriority(boolean priority) {
+        this.priority = priority;
     }
 
     public LocalDateTime getCompletedDate() {

@@ -2,9 +2,11 @@ package com.sarat.bookrequest.controller;
 
 import com.sarat.bookrequest.dto.AdminBookRequestResponse;
 import com.sarat.bookrequest.dto.AdminCreateBookRequestRequest;
+import com.sarat.bookrequest.dto.BulkUpdateRequest;
 import com.sarat.bookrequest.dto.CompletedDateRequest;
 import com.sarat.bookrequest.dto.ImportResultResponse;
 import com.sarat.bookrequest.dto.PagesDeliveredRequest;
+import com.sarat.bookrequest.dto.PriorityRequest;
 import com.sarat.bookrequest.dto.StatusRequest;
 import com.sarat.bookrequest.dto.UpdateBookRequestRequest;
 import com.sarat.bookrequest.service.BookRequestService;
@@ -76,5 +78,18 @@ public class AdminRequestController {
     public ResponseEntity<AdminBookRequestResponse> updateCompletedDate(
             @PathVariable Long id, @RequestBody CompletedDateRequest request) {
         return ResponseEntity.ok(requestService.updateCompletedDate(id, request.completedDate()));
+    }
+
+    @PatchMapping("/{id}/priority")
+    public ResponseEntity<AdminBookRequestResponse> updatePriority(
+            @PathVariable Long id, @Valid @RequestBody PriorityRequest request) {
+        return ResponseEntity.ok(requestService.updatePriority(id, request.priority()));
+    }
+
+    /** Bulk update: set status / pages delivered / priority on many requests. */
+    @PostMapping("/bulk")
+    public ResponseEntity<List<AdminBookRequestResponse>> bulkUpdate(
+            @Valid @RequestBody BulkUpdateRequest request) {
+        return ResponseEntity.ok(requestService.bulkUpdate(request));
     }
 }

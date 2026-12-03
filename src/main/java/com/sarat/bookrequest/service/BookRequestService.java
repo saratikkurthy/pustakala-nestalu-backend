@@ -3,6 +3,7 @@ package com.sarat.bookrequest.service;
 import com.sarat.bookrequest.dto.AdminBookRequestResponse;
 import com.sarat.bookrequest.dto.AdminCreateBookRequestRequest;
 import com.sarat.bookrequest.dto.BookRequestResponse;
+import com.sarat.bookrequest.dto.BulkUpdateRequest;
 import com.sarat.bookrequest.dto.CreateBookRequestRequest;
 import com.sarat.bookrequest.dto.DashboardResponse;
 import com.sarat.bookrequest.dto.ImportResultResponse;
@@ -33,11 +34,14 @@ public class BookRequestService {
 
     private final BookRequestRepository requestRepository;
     private final AppUserRepository userRepository;
+    private final EmailService emailService;
 
     public BookRequestService(BookRequestRepository requestRepository,
-                              AppUserRepository userRepository) {
+                              AppUserRepository userRepository,
+                              EmailService emailService) {
         this.requestRepository = requestRepository;
         this.userRepository = userRepository;
+        this.emailService = emailService;
     }
 
     @Transactional
@@ -61,10 +65,10 @@ public class BookRequestService {
                 .toList();
     }
 
-    /** Admin work queue: every request, oldest first. */
+    /** Admin work queue: priority requests first, then oldest first. */
     @Transactional(readOnly = true)
     public List<AdminBookRequestResponse> allRequests() {
-        return requestRepository.findAllByOrderByRequestDateAscCreatedAtAsc().stream()
+        return requestRepository.findAllByOrderByPriorityDescRequestDateAscCreatedAtAsc().stream()
                 .map(AdminBookRequestResponse::from)
                 .toList();
     }
@@ -104,6 +108,9 @@ public class BookRequestService {
             request.setCompletedDate(dto.completedDate() != null
                     ? dto.completedDate().atStartOfDay()
                     : request.getRequestDate());
+        }
+        if (dto.priority() != null) {
+            request.setPriority(dto.priority());
         }
         return AdminBookRequestResponse.from(requestRepository.save(request));
     }
@@ -252,6 +259,7 @@ public class BookRequestService {
     @Transactional
     public AdminBookRequestResponse updateRequest(Long id, UpdateBookRequestRequest dto) {
         BookRequest request = getRequest(id);
+        boolean wasCompleted = request.getStatus() == RequestStatus.COMPLETED;
         request.setPersonName(dto.personName());
         request.setEmail(dto.email());
         request.setBookTitle(dto.bookTitle());
@@ -277,12 +285,20 @@ public class BookRequestService {
         } else {
             request.setCompletedDate(null);
         }
-        return AdminBookRequestResponse.from(requestRepository.save(request));
+        if (dto.priority() != null) {
+            request.setPriority(dto.priority());
+        }
+        BookRequest saved = requestRepository.save(request);
+        if (!wasCompleted && status == RequestStatus.COMPLETED) {
+            emailService.sendCompletionEmail(saved);
+        }
+        return AdminBookRequestResponse.from(saved);
     }
 
     @Transactional
     public AdminBookRequestResponse updateStatus(Long id, RequestStatus newStatus) {
         BookRequest request = getRequest(id);
+        boolean wasCompleted = request.getStatus() == RequestStatus.COMPLETED;
         if (newStatus == RequestStatus.COMPLETED) {
             if (request.getStatus() != RequestStatus.COMPLETED) {
                 request.setCompletedDate(LocalDateTime.now());
@@ -296,7 +312,61 @@ public class BookRequestService {
             request.setCompletedDate(null);
         }
         request.setStatus(newStatus);
+        BookRequest saved = requestRepository.save(request);
+        if (!wasCompleted && newStatus == RequestStatus.COMPLETED) {
+            emailService.sendCompletionEmail(saved);
+        }
+        return AdminBookRequestResponse.from(saved);
+    }
+
+    @Transactional
+    public AdminBookRequestResponse updatePriority(Long id, boolean priority) {
+        BookRequest request = getRequest(id);
+        request.setPriority(priority);
         return AdminBookRequestResponse.from(requestRepository.save(request));
+    }
+
+    /**
+     * Bulk update: applies the non-null fields (status, pagesDelivered,
+     * priority) to every listed request. Unknown ids are skipped.
+     * Completing a request sets its completed date and emails the user.
+     */
+    @Transactional
+    public List<AdminBookRequestResponse> bulkUpdate(BulkUpdateRequest dto) {
+        List<AdminBookRequestResponse> updated = new ArrayList<>();
+        for (Long id : dto.ids()) {
+            var found = requestRepository.findById(id);
+            if (found.isEmpty()) {
+                continue;
+            }
+            BookRequest request = found.get();
+            boolean wasCompleted = request.getStatus() == RequestStatus.COMPLETED;
+            if (dto.status() != null) {
+                if (dto.status() == RequestStatus.COMPLETED) {
+                    if (!wasCompleted) {
+                        request.setCompletedDate(LocalDateTime.now());
+                    }
+                    if (dto.pagesDelivered() == null && request.getPagesRequested() != null) {
+                        request.setPagesDelivered(request.getPagesRequested());
+                    }
+                } else {
+                    request.setCompletedDate(null);
+                }
+                request.setStatus(dto.status());
+            }
+            if (dto.pagesDelivered() != null) {
+                request.setPagesDelivered(dto.pagesDelivered());
+            }
+            if (dto.priority() != null) {
+                request.setPriority(dto.priority());
+            }
+            BookRequest saved = requestRepository.save(request);
+            if (!wasCompleted && saved.getStatus() == RequestStatus.COMPLETED) {
+                emailService.sendCompletionEmail(saved);
+            }
+            updated.add(AdminBookRequestResponse.from(saved));
+        }
+        return updated;
     }
 
     @Transactional

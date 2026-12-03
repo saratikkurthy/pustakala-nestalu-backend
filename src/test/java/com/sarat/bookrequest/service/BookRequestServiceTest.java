@@ -3,6 +3,7 @@ package com.sarat.bookrequest.service;
 import com.sarat.bookrequest.dto.AdminBookRequestResponse;
 import com.sarat.bookrequest.dto.AdminCreateBookRequestRequest;
 import com.sarat.bookrequest.dto.BookRequestResponse;
+import com.sarat.bookrequest.dto.BulkUpdateRequest;
 import com.sarat.bookrequest.dto.CreateBookRequestRequest;
 import com.sarat.bookrequest.dto.UpdateBookRequestRequest;
 import com.sarat.bookrequest.exception.BadRequestException;
@@ -45,6 +46,9 @@ class BookRequestServiceTest {
 
     @Mock
     private AppUserRepository userRepository;
+
+    @Mock
+    private EmailService emailService;
 
     @InjectMocks
     private BookRequestService requestService;
@@ -209,7 +213,7 @@ class BookRequestServiceTest {
         AdminBookRequestResponse response = requestService.adminCreateRequest(
                 new AdminCreateBookRequestRequest(7L, "Ram Kumar", "ram@example.com",
                         "Gitagovinda", 300, null, "https://example.com/book",
-                        "Telugu please", null, null, null));
+                        "Telugu please", null, null, null, null));
 
         assertEquals("NEW", response.status());
         assertEquals(0, response.pagesDelivered());
@@ -224,7 +228,7 @@ class BookRequestServiceTest {
         AdminBookRequestResponse response = requestService.adminCreateRequest(
                 new AdminCreateBookRequestRequest(7L, "Ram Kumar", "ram@example.com",
                         "Gitagovinda", 300, 120, null, null,
-                        java.time.LocalDate.of(2026, 11, 15), RequestStatus.IN_PROGRESS, null));
+                        java.time.LocalDate.of(2026, 11, 15), RequestStatus.IN_PROGRESS, null, null));
 
         assertEquals("IN_PROGRESS", response.status());
         assertEquals(120, response.pagesDelivered());
@@ -240,7 +244,7 @@ class BookRequestServiceTest {
         AdminBookRequestResponse response = requestService.adminCreateRequest(
                 new AdminCreateBookRequestRequest(7L, "Ram Kumar", "ram@example.com",
                         "Gitagovinda", 300, 300, null, null,
-                        java.time.LocalDate.of(2026, 10, 1), RequestStatus.COMPLETED, null));
+                        java.time.LocalDate.of(2026, 10, 1), RequestStatus.COMPLETED, null, null));
 
         assertEquals("COMPLETED", response.status());
         assertEquals(java.time.LocalDate.of(2026, 10, 1),
@@ -253,7 +257,7 @@ class BookRequestServiceTest {
 
         assertThrows(NotFoundException.class, () -> requestService.adminCreateRequest(
                 new AdminCreateBookRequestRequest(99L, "Ram Kumar", "ram@example.com",
-                        "Gitagovinda", 300, null, null, null, null, null, null)));
+                        "Gitagovinda", 300, null, null, null, null, null, null, null)));
     }
 
     @Test
@@ -262,7 +266,7 @@ class BookRequestServiceTest {
 
         AdminBookRequestResponse response = requestService.adminCreateRequest(
                 new AdminCreateBookRequestRequest(7L, "Ram Kumar", "ram@example.com",
-                        "Gitagovinda", 300, 350, null, null, null, null, null));
+                        "Gitagovinda", 300, 350, null, null, null, null, null, null));
 
         assertEquals(350, response.pagesDelivered());
     }
@@ -382,7 +386,7 @@ class BookRequestServiceTest {
                 new AdminCreateBookRequestRequest(7L, "Ram Kumar", "ram@example.com",
                         "Gitagovinda", 300, 300, null, null,
                         java.time.LocalDate.of(2026, 10, 1), RequestStatus.COMPLETED,
-                        java.time.LocalDate.of(2026, 11, 5)));
+                        java.time.LocalDate.of(2026, 11, 5), null));
 
         assertEquals(java.time.LocalDate.of(2026, 11, 5),
                 response.completedDate().toLocalDate());
@@ -412,7 +416,7 @@ class BookRequestServiceTest {
                 new UpdateBookRequestRequest("Ram Kumar", "ram@example.com",
                         "Gitagovinda Vol 2", 350, 200, "https://example.com/v2",
                         "Updated notes", java.time.LocalDate.of(2026, 11, 1),
-                        RequestStatus.IN_PROGRESS, null));
+                        RequestStatus.IN_PROGRESS, null, null));
 
         assertEquals("Gitagovinda Vol 2", response.bookTitle());
         assertEquals(350, response.pagesRequested());
@@ -431,7 +435,7 @@ class BookRequestServiceTest {
         AdminBookRequestResponse response = requestService.updateRequest(1L,
                 new UpdateBookRequestRequest("Ram Kumar", "ram@example.com",
                         "Gitagovinda", 300, null, null, null, null,
-                        RequestStatus.COMPLETED, java.time.LocalDate.of(2026, 12, 1)));
+                        RequestStatus.COMPLETED, java.time.LocalDate.of(2026, 12, 1), null));
 
         assertEquals("COMPLETED", response.status());
         assertEquals(300, response.pagesDelivered());
@@ -449,7 +453,7 @@ class BookRequestServiceTest {
         AdminBookRequestResponse response = requestService.updateRequest(1L,
                 new UpdateBookRequestRequest("Ram Kumar", "ram@example.com",
                         "Gitagovinda", 300, 150, null, null, null,
-                        RequestStatus.IN_PROGRESS, null));
+                        RequestStatus.IN_PROGRESS, null, null));
 
         assertEquals("IN_PROGRESS", response.status());
         assertNull(response.completedDate());
@@ -461,7 +465,74 @@ class BookRequestServiceTest {
 
         assertThrows(NotFoundException.class, () -> requestService.updateRequest(99L,
                 new UpdateBookRequestRequest("Ram Kumar", "ram@example.com",
-                        "Gitagovinda", 300, null, null, null, null, null, null)));
+                        "Gitagovinda", 300, null, null, null, null, null, null, null)));
+    }
+
+    @Test
+    void updateStatus_toCompleted_sendsCompletionEmail() {
+        BookRequest request = sampleRequest(300);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+
+        requestService.updateStatus(1L, RequestStatus.COMPLETED);
+
+        verify(emailService).sendCompletionEmail(request);
+    }
+
+    @Test
+    void updateStatus_alreadyCompleted_noSecondEmail() {
+        BookRequest request = sampleRequest(300);
+        request.setStatus(RequestStatus.COMPLETED);
+        request.setCompletedDate(LocalDateTime.now());
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+
+        requestService.updateStatus(1L, RequestStatus.COMPLETED);
+
+        verify(emailService, org.mockito.Mockito.never()).sendCompletionEmail(any());
+    }
+
+    @Test
+    void updatePriority_setsFlag() {
+        BookRequest request = sampleRequest(300);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+
+        AdminBookRequestResponse response = requestService.updatePriority(1L, true);
+
+        assertEquals(true, response.priority());
+    }
+
+    @Test
+    void bulkUpdate_setsStatusPagesAndPriority_skipsUnknownIds() {
+        BookRequest a = sampleRequest(300);
+        ReflectionTestUtils.setField(a, "id", 1L);
+        BookRequest b = sampleRequest(200);
+        ReflectionTestUtils.setField(b, "id", 2L);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(a));
+        when(requestRepository.findById(2L)).thenReturn(Optional.of(b));
+        when(requestRepository.findById(99L)).thenReturn(Optional.empty());
+
+        var updated = requestService.bulkUpdate(new BulkUpdateRequest(
+                List.of(1L, 2L, 99L), RequestStatus.OCR, 50, true));
+
+        assertEquals(2, updated.size());
+        assertEquals("OCR", updated.get(0).status());
+        assertEquals(50, updated.get(0).pagesDelivered());
+        assertEquals(true, updated.get(0).priority());
+        assertEquals("OCR", updated.get(1).status());
+    }
+
+    @Test
+    void bulkUpdate_toCompleted_autoFillsPagesAndEmails() {
+        BookRequest a = sampleRequest(300);
+        ReflectionTestUtils.setField(a, "id", 1L);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(a));
+
+        var updated = requestService.bulkUpdate(new BulkUpdateRequest(
+                List.of(1L), RequestStatus.COMPLETED, null, null));
+
+        assertEquals("COMPLETED", updated.get(0).status());
+        assertEquals(300, updated.get(0).pagesDelivered());
+        assertNotNull(updated.get(0).completedDate());
+        verify(emailService).sendCompletionEmail(a);
     }
 
     @Test
