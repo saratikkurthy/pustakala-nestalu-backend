@@ -84,6 +84,7 @@ public class BookRequestService {
         }
         var existing = requestRepository
                 .findByUserIdAndBookTitleIgnoreCase(userId, bookTitle.trim()).stream()
+                .filter(r -> !r.isDeleted())
                 .filter(r -> r.getStatus() != RequestStatus.REJECTED)
                 .findFirst();
         if (existing.isPresent()) {
@@ -114,7 +115,7 @@ public class BookRequestService {
     /** Only the caller's own requests, newest first. */
     @Transactional(readOnly = true)
     public List<BookRequestResponse> myRequests(AppUser user) {
-        return requestRepository.findByUserIdOrderByCreatedAtDesc(user.getId()).stream()
+        return requestRepository.findByUserIdAndDeletedFalseOrderByCreatedAtDesc(user.getId()).stream()
                 .map(BookRequestResponse::from)
                 .toList();
     }
@@ -122,7 +123,7 @@ public class BookRequestService {
     /** Admin work queue: priority requests first, then oldest first. */
     @Transactional(readOnly = true)
     public List<AdminBookRequestResponse> allRequests() {
-        return requestRepository.findAllByOrderByPriorityDescRequestDateAscCreatedAtAsc().stream()
+        return requestRepository.findAllByDeletedFalseOrderByPriorityDescRequestDateAscCreatedAtAsc().stream()
                 .map(AdminBookRequestResponse::from)
                 .toList();
     }
@@ -173,6 +174,9 @@ public class BookRequestService {
         if (dto.coverImageUrl() != null && !dto.coverImageUrl().isBlank()) {
             request.setCoverImageUrl(dto.coverImageUrl().trim());
         }
+        if (dto.category() != null && !dto.category().isBlank()) {
+            request.setCategory(dto.category().trim());
+        }
         BookRequest saved = requestRepository.save(request);
         logEvent(saved, "CREATED", "Request added by admin for " + user.getDisplayName());
         return AdminBookRequestResponse.from(saved);
@@ -201,7 +205,9 @@ public class BookRequestService {
      *  recent requests and a 6-month trend. */
     @Transactional(readOnly = true)
     public DashboardResponse dashboard() {
-        List<BookRequest> all = requestRepository.findAll();
+        List<BookRequest> all = requestRepository.findAll().stream()
+                .filter(r -> !r.isDeleted())
+                .toList();
         long pagesRequested = all.stream()
                 .mapToLong(r -> r.getPagesRequested() == null ? 0 : r.getPagesRequested())
                 .sum();
@@ -209,7 +215,7 @@ public class BookRequestService {
                 .mapToLong(BookRequest::getPagesDelivered)
                 .sum();
         long total = all.size();
-        long completedCount = requestRepository.countByStatus(RequestStatus.COMPLETED);
+        long completedCount = countStatus(all, RequestStatus.COMPLETED);
         int completionPercent = total == 0 ? 0
                 : (int) Math.round(completedCount * 100.0 / total);
         int pagesPercent = pagesRequested == 0 ? 0
@@ -334,18 +340,31 @@ public class BookRequestService {
                 .map(AdminBookRequestResponse::from)
                 .toList();
 
+        // Requests by category (blank category counts as "Other").
+        Map<String, List<BookRequest>> byCategory = all.stream()
+                .collect(Collectors.groupingBy(r -> r.getCategory() == null
+                        || r.getCategory().isBlank() ? "Other" : r.getCategory().trim()));
+        List<DashboardResponse.CategoryCount> categoryCounts = byCategory.entrySet().stream()
+                .map(e -> new DashboardResponse.CategoryCount(
+                        e.getKey(),
+                        e.getValue().size(),
+                        countStatus(e.getValue(), RequestStatus.COMPLETED)))
+                .sorted(java.util.Comparator.comparingLong(
+                        DashboardResponse.CategoryCount::total).reversed())
+                .toList();
+
         List<AdminBookRequestResponse> recent = requestRepository
-                .findTop8ByOrderByCreatedAtDesc().stream()
+                .findTop8ByDeletedFalseOrderByCreatedAtDesc().stream()
                 .map(AdminBookRequestResponse::from)
                 .toList();
 
         return new DashboardResponse(
                 total,
-                requestRepository.countByStatus(RequestStatus.NEW),
-                requestRepository.countByStatus(RequestStatus.IN_PROGRESS),
-                requestRepository.countByStatus(RequestStatus.OCR),
+                countStatus(all, RequestStatus.NEW),
+                countStatus(all, RequestStatus.IN_PROGRESS),
+                countStatus(all, RequestStatus.OCR),
                 completedCount,
-                requestRepository.countByStatus(RequestStatus.REJECTED),
+                countStatus(all, RequestStatus.REJECTED),
                 pagesRequested,
                 pagesDelivered,
                 userRepository.count(),
@@ -364,7 +383,8 @@ public class BookRequestService {
                 dueThisWeek,
                 updatedToday,
                 stale.size(),
-                staleRequests);
+                staleRequests,
+                categoryCounts);
     }
 
     private long countStatus(List<BookRequest> requests, RequestStatus status) {
@@ -417,12 +437,17 @@ public class BookRequestService {
         request.setDueDate(dto.dueDate() == null ? null : dto.dueDate().atStartOfDay());
         request.setCoverImageUrl(dto.coverImageUrl() == null || dto.coverImageUrl().isBlank()
                 ? null : dto.coverImageUrl().trim());
+        request.setCategory(dto.category() == null || dto.category().isBlank()
+                ? null : dto.category().trim());
         BookRequest saved = requestRepository.save(request);
         boolean logged = false;
         if (status != oldStatus) {
             logEvent(saved, "STATUS_CHANGED",
                     "Status: " + label(oldStatus) + " → " + label(status));
             logged = true;
+            if (status != RequestStatus.COMPLETED) {
+                emailService.sendStatusEmail(saved, label(oldStatus), label(status));
+            }
         }
         if (saved.getPagesDelivered() != oldPages) {
             logEvent(saved, "PAGES_UPDATED",
@@ -466,6 +491,9 @@ public class BookRequestService {
         if (newStatus != oldStatus) {
             logEvent(saved, "STATUS_CHANGED",
                     "Status: " + label(oldStatus) + " → " + label(newStatus));
+            if (newStatus != RequestStatus.COMPLETED) {
+                emailService.sendStatusEmail(saved, label(oldStatus), label(newStatus));
+            }
         }
         if (!wasCompleted && newStatus == RequestStatus.COMPLETED) {
             emailService.sendCompletionEmail(saved);
@@ -490,8 +518,27 @@ public class BookRequestService {
     @Transactional
     public void deleteRequest(Long id) {
         BookRequest request = getRequest(id);
-        logEvent(request, "DELETED", "Request deleted by admin");
-        requestRepository.delete(request);
+        request.setDeleted(true);
+        BookRequest saved = requestRepository.save(request);
+        logEvent(saved, "DELETED", "Request moved to recycle bin by admin");
+    }
+
+    /** Recycle bin: soft-deleted requests, most recently deleted first. */
+    @Transactional(readOnly = true)
+    public List<AdminBookRequestResponse> deletedRequests() {
+        return requestRepository.findByDeletedTrueOrderByUpdatedAtDesc().stream()
+                .map(AdminBookRequestResponse::from)
+                .toList();
+    }
+
+    /** Restore a soft-deleted request from the recycle bin. */
+    @Transactional
+    public AdminBookRequestResponse restoreRequest(Long id) {
+        BookRequest request = getRequest(id);
+        request.setDeleted(false);
+        BookRequest saved = requestRepository.save(request);
+        logEvent(saved, "RESTORED", "Request restored from recycle bin by admin");
+        return AdminBookRequestResponse.from(saved);
     }
 
     /** Activity history of one request, newest first. */
@@ -541,7 +588,7 @@ public class BookRequestService {
     /** Recent meaningful updates across the caller's own requests. */
     @Transactional(readOnly = true)
     public List<UserUpdateResponse> myUpdates(AppUser user) {
-        List<Long> ids = requestRepository.findByUserIdOrderByCreatedAtDesc(user.getId())
+        List<Long> ids = requestRepository.findByUserIdAndDeletedFalseOrderByCreatedAtDesc(user.getId())
                 .stream().map(BookRequest::getId).toList();
         if (ids.isEmpty()) {
             return List.of();
@@ -558,17 +605,19 @@ public class BookRequestService {
     /** Overall counts for the user home summary (no personal details). */
     @Transactional(readOnly = true)
     public RequestSummaryResponse summary() {
-        List<BookRequest> all = requestRepository.findAll();
+        List<BookRequest> all = requestRepository.findAll().stream()
+                .filter(r -> !r.isDeleted())
+                .toList();
         long pagesRequested = all.stream()
                 .mapToLong(r -> r.getPagesRequested() == null ? 0 : r.getPagesRequested()).sum();
         long pagesDelivered = all.stream().mapToLong(BookRequest::getPagesDelivered).sum();
         return new RequestSummaryResponse(
                 all.size(),
-                requestRepository.countByStatus(RequestStatus.NEW),
-                requestRepository.countByStatus(RequestStatus.IN_PROGRESS),
-                requestRepository.countByStatus(RequestStatus.OCR),
-                requestRepository.countByStatus(RequestStatus.COMPLETED),
-                requestRepository.countByStatus(RequestStatus.REJECTED),
+                countStatus(all, RequestStatus.NEW),
+                countStatus(all, RequestStatus.IN_PROGRESS),
+                countStatus(all, RequestStatus.OCR),
+                countStatus(all, RequestStatus.COMPLETED),
+                countStatus(all, RequestStatus.REJECTED),
                 pagesRequested,
                 pagesDelivered);
     }
@@ -614,6 +663,9 @@ public class BookRequestService {
             if (saved.getStatus() != oldStatus) {
                 logEvent(saved, "STATUS_CHANGED",
                         "Bulk update — Status: " + label(oldStatus) + " → " + label(saved.getStatus()));
+                if (saved.getStatus() != RequestStatus.COMPLETED) {
+                    emailService.sendStatusEmail(saved, label(oldStatus), label(saved.getStatus()));
+                }
             }
             if (saved.getPagesDelivered() != oldPages) {
                 logEvent(saved, "PAGES_UPDATED",
@@ -698,7 +750,7 @@ public class BookRequestService {
         }
         boolean duplicate = requestRepository
                 .findByUserIdAndBookTitleIgnoreCase(user.getId(), bookTitle.trim()).stream()
-                .anyMatch(r -> r.getStatus() != RequestStatus.REJECTED);
+                .anyMatch(r -> !r.isDeleted() && r.getStatus() != RequestStatus.REJECTED);
         if (duplicate) {
             throw new BadRequestException(
                     "Duplicate: '" + bookTitle.trim() + "' already exists for this user.");
@@ -756,6 +808,10 @@ public class BookRequestService {
         String coverImageUrl = value(row, columns, "coverimageurl");
         if (coverImageUrl != null && !coverImageUrl.isBlank()) {
             request.setCoverImageUrl(coverImageUrl.trim());
+        }
+        String category = value(row, columns, "category");
+        if (category != null && !category.isBlank()) {
+            request.setCategory(category.trim());
         }
         BookRequest saved = requestRepository.save(request);
         logEvent(saved, "CREATED", "Request imported from CSV for " + user.getDisplayName());

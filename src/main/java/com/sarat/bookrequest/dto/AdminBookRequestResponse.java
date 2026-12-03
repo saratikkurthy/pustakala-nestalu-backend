@@ -25,7 +25,9 @@ public record AdminBookRequestResponse(
         LocalDateTime updatedAt,
         boolean priority,
         LocalDateTime dueDate,
-        String coverImageUrl
+        String coverImageUrl,
+        String category,
+        LocalDateTime estimatedCompletionDate
 ) {
     public static AdminBookRequestResponse from(BookRequest request) {
         return new AdminBookRequestResponse(
@@ -48,7 +50,9 @@ public record AdminBookRequestResponse(
                 request.getUpdatedAt(),
                 request.isPriority(),
                 request.getDueDate(),
-                request.getCoverImageUrl()
+                request.getCoverImageUrl(),
+                request.getCategory(),
+                EtaCalculator.estimate(request)
         );
     }
 }

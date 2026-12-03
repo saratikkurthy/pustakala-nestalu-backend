@@ -51,6 +51,23 @@ public class EmailService {
         }
     }
 
+    /** Notify the requester that their book's status changed. */
+    @Async
+    public void sendStatusEmail(BookRequest request, String oldStatus, String newStatus) {
+        String subject = "Pustakala Nestalu: \"" + request.getBookTitle()
+                + "\" is now " + newStatus;
+        String body = "Namaste " + request.getPersonName() + ",\n\n"
+                + "Your book request \"" + request.getBookTitle()
+                + "\" has moved from " + oldStatus + " to " + newStatus + ".\n"
+                + "Pages delivered so far: " + request.getPagesDelivered()
+                + (request.getPagesRequested() != null
+                        ? " of " + request.getPagesRequested() : "") + ".\n\n"
+                + "You can follow the progress on the Pustakala Nestalu website "
+                + "under \"My Requests\".\n\n"
+                + "— Pustakala Nestalu\n";
+        sendEmail(request.getEmail(), subject, body);
+    }
+
     @Async
     public void sendCompletionEmail(BookRequest request) {
         try {

@@ -70,7 +70,9 @@ public class WeeklyReportService {
     }
 
     String buildReport() {
-        List<BookRequest> all = requestRepository.findAll();
+        List<BookRequest> all = requestRepository.findAll().stream()
+                .filter(r -> !r.isDeleted())
+                .toList();
         LocalDateTime weekAgo = LocalDateTime.now().minusDays(7);
         LocalDateTime now = LocalDateTime.now();
 

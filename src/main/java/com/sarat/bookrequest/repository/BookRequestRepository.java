@@ -13,6 +13,11 @@ public interface BookRequestRepository extends JpaRepository<BookRequest, Long> 
     /** Most recently created requests (dashboard "recent" list). */
     List<BookRequest> findTop8ByOrderByCreatedAtDesc();
 
+    List<BookRequest> findTop8ByDeletedFalseOrderByCreatedAtDesc();
+
+    /** Recycle bin: soft-deleted requests, most recently deleted first. */
+    List<BookRequest> findByDeletedTrueOrderByUpdatedAtDesc();
+
     /** Completed requests whose delivered pages were never filled in. */
     List<BookRequest> findByStatusAndPagesDelivered(RequestStatus status, int pagesDelivered);
 
@@ -21,9 +26,13 @@ public interface BookRequestRepository extends JpaRepository<BookRequest, Long> 
      *  slot into chronological order). */
     List<BookRequest> findAllByOrderByPriorityDescRequestDateAscCreatedAtAsc();
 
+    List<BookRequest> findAllByDeletedFalseOrderByPriorityDescRequestDateAscCreatedAtAsc();
+
     /** Duplicate check: same user + same title (case-insensitive). */
     List<BookRequest> findByUserIdAndBookTitleIgnoreCase(Long userId, String bookTitle);
 
     /** A user's own requests: newest first. */
     List<BookRequest> findByUserIdOrderByCreatedAtDesc(Long userId);
+
+    List<BookRequest> findByUserIdAndDeletedFalseOrderByCreatedAtDesc(Long userId);
 }

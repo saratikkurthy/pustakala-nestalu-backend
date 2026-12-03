@@ -67,6 +67,12 @@ public class BookRequest {
     @Column(length = 1000)
     private String coverImageUrl;
 
+    @Column(length = 80)
+    private String category;
+
+    @Column(nullable = false, columnDefinition = "boolean not null default false")
+    private boolean deleted;
+
     @Column(nullable = false, updatable = false)
     private LocalDateTime createdAt;
 
@@ -218,6 +224,22 @@ public class BookRequest {
 
     public void setCoverImageUrl(String coverImageUrl) {
         this.coverImageUrl = coverImageUrl;
+    }
+
+    public String getCategory() {
+        return category;
+    }
+
+    public void setCategory(String category) {
+        this.category = category;
+    }
+
+    public boolean isDeleted() {
+        return deleted;
+    }
+
+    public void setDeleted(boolean deleted) {
+        this.deleted = deleted;
     }
 
     public LocalDateTime getCreatedAt() {

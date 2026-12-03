@@ -30,9 +30,11 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
@@ -91,25 +93,25 @@ class BookRequestServiceTest {
     @Test
     void myRequests_queriesOnlyCallersRequests() {
         BookRequest mine = sampleRequest(100);
-        when(requestRepository.findByUserIdOrderByCreatedAtDesc(eq(user.getId())))
+        when(requestRepository.findByUserIdAndDeletedFalseOrderByCreatedAtDesc(eq(user.getId())))
                 .thenReturn(List.of(mine));
 
         List<BookRequestResponse> result = requestService.myRequests(user);
 
         assertEquals(1, result.size());
-        verify(requestRepository).findByUserIdOrderByCreatedAtDesc(user.getId());
+        verify(requestRepository).findByUserIdAndDeletedFalseOrderByCreatedAtDesc(user.getId());
     }
 
     @Test
     void allRequests_usesPriorityFirstQueue() {
-        when(requestRepository.findAllByOrderByPriorityDescRequestDateAscCreatedAtAsc())
+        when(requestRepository.findAllByDeletedFalseOrderByPriorityDescRequestDateAscCreatedAtAsc())
                 .thenReturn(List.of(sampleRequest(10), sampleRequest(20)));
 
         List<AdminBookRequestResponse> result = requestService.allRequests();
 
         assertEquals(2, result.size());
         assertEquals("ram", result.get(0).requesterLoginId());
-        verify(requestRepository).findAllByOrderByPriorityDescRequestDateAscCreatedAtAsc();
+        verify(requestRepository).findAllByDeletedFalseOrderByPriorityDescRequestDateAscCreatedAtAsc();
     }
 
     @Test
@@ -220,7 +222,7 @@ class BookRequestServiceTest {
         AdminBookRequestResponse response = requestService.adminCreateRequest(
                 new AdminCreateBookRequestRequest(7L, "Ram Kumar", "ram@example.com",
                         "Gitagovinda", 300, null, "https://example.com/book",
-                        "Telugu please", null, null, null, null, null, null, null));
+                        "Telugu please", null, null, null, null, null, null, null, null));
 
         assertEquals("NEW", response.status());
         assertEquals(0, response.pagesDelivered());
@@ -235,7 +237,7 @@ class BookRequestServiceTest {
         AdminBookRequestResponse response = requestService.adminCreateRequest(
                 new AdminCreateBookRequestRequest(7L, "Ram Kumar", "ram@example.com",
                         "Gitagovinda", 300, 120, null, null,
-                        java.time.LocalDate.of(2026, 11, 15), RequestStatus.IN_PROGRESS, null, null, null, null, null));
+                        java.time.LocalDate.of(2026, 11, 15), RequestStatus.IN_PROGRESS, null, null, null, null, null, null));
 
         assertEquals("IN_PROGRESS", response.status());
         assertEquals(120, response.pagesDelivered());
@@ -251,7 +253,7 @@ class BookRequestServiceTest {
         AdminBookRequestResponse response = requestService.adminCreateRequest(
                 new AdminCreateBookRequestRequest(7L, "Ram Kumar", "ram@example.com",
                         "Gitagovinda", 300, 300, null, null,
-                        java.time.LocalDate.of(2026, 10, 1), RequestStatus.COMPLETED, null, null, null, null, null));
+                        java.time.LocalDate.of(2026, 10, 1), RequestStatus.COMPLETED, null, null, null, null, null, null));
 
         assertEquals("COMPLETED", response.status());
         assertEquals(java.time.LocalDate.of(2026, 10, 1),
@@ -264,7 +266,7 @@ class BookRequestServiceTest {
 
         assertThrows(NotFoundException.class, () -> requestService.adminCreateRequest(
                 new AdminCreateBookRequestRequest(99L, "Ram Kumar", "ram@example.com",
-                        "Gitagovinda", 300, null, null, null, null, null, null, null, null, null, null)));
+                        "Gitagovinda", 300, null, null, null, null, null, null, null, null, null, null, null)));
     }
 
     @Test
@@ -273,7 +275,7 @@ class BookRequestServiceTest {
 
         AdminBookRequestResponse response = requestService.adminCreateRequest(
                 new AdminCreateBookRequestRequest(7L, "Ram Kumar", "ram@example.com",
-                        "Gitagovinda", 300, 350, null, null, null, null, null, null, null, null, null));
+                        "Gitagovinda", 300, 350, null, null, null, null, null, null, null, null, null, null));
 
         assertEquals(350, response.pagesDelivered());
     }
@@ -393,7 +395,7 @@ class BookRequestServiceTest {
                 new AdminCreateBookRequestRequest(7L, "Ram Kumar", "ram@example.com",
                         "Gitagovinda", 300, 300, null, null,
                         java.time.LocalDate.of(2026, 10, 1), RequestStatus.COMPLETED,
-                        java.time.LocalDate.of(2026, 11, 5), null, null, null, null));
+                        java.time.LocalDate.of(2026, 11, 5), null, null, null, null, null));
 
         assertEquals(java.time.LocalDate.of(2026, 11, 5),
                 response.completedDate().toLocalDate());
@@ -423,7 +425,7 @@ class BookRequestServiceTest {
                 new UpdateBookRequestRequest("Ram Kumar", "ram@example.com",
                         "Gitagovinda Vol 2", 350, 200, "https://example.com/v2",
                         "Updated notes", java.time.LocalDate.of(2026, 11, 1),
-                        RequestStatus.IN_PROGRESS, null, null, null, null));
+                        RequestStatus.IN_PROGRESS, null, null, null, null, null));
 
         assertEquals("Gitagovinda Vol 2", response.bookTitle());
         assertEquals(350, response.pagesRequested());
@@ -442,7 +444,7 @@ class BookRequestServiceTest {
         AdminBookRequestResponse response = requestService.updateRequest(1L,
                 new UpdateBookRequestRequest("Ram Kumar", "ram@example.com",
                         "Gitagovinda", 300, null, null, null, null,
-                        RequestStatus.COMPLETED, java.time.LocalDate.of(2026, 12, 1), null, null, null));
+                        RequestStatus.COMPLETED, java.time.LocalDate.of(2026, 12, 1), null, null, null, null));
 
         assertEquals("COMPLETED", response.status());
         assertEquals(300, response.pagesDelivered());
@@ -460,7 +462,7 @@ class BookRequestServiceTest {
         AdminBookRequestResponse response = requestService.updateRequest(1L,
                 new UpdateBookRequestRequest("Ram Kumar", "ram@example.com",
                         "Gitagovinda", 300, 150, null, null, null,
-                        RequestStatus.IN_PROGRESS, null, null, null, null));
+                        RequestStatus.IN_PROGRESS, null, null, null, null, null));
 
         assertEquals("IN_PROGRESS", response.status());
         assertNull(response.completedDate());
@@ -472,7 +474,7 @@ class BookRequestServiceTest {
 
         assertThrows(NotFoundException.class, () -> requestService.updateRequest(99L,
                 new UpdateBookRequestRequest("Ram Kumar", "ram@example.com",
-                        "Gitagovinda", 300, null, null, null, null, null, null, null, null, null)));
+                        "Gitagovinda", 300, null, null, null, null, null, null, null, null, null, null)));
     }
 
     @Test
@@ -543,13 +545,26 @@ class BookRequestServiceTest {
     }
 
     @Test
-    void deleteRequest_removesIt() {
+    void deleteRequest_softDeletesIt() {
         BookRequest request = sampleRequest(300);
         when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
 
         requestService.deleteRequest(1L);
 
-        verify(requestRepository).delete(request);
+        assertTrue(request.isDeleted());
+        verify(requestRepository).save(request);
+    }
+
+    @Test
+    void restoreRequest_undeletesIt() {
+        BookRequest request = sampleRequest(300);
+        request.setDeleted(true);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+
+        var restored = requestService.restoreRequest(1L);
+
+        assertFalse(request.isDeleted());
+        assertEquals("Gitagovinda", restored.bookTitle());
     }
 
     @Test
@@ -658,7 +673,7 @@ class BookRequestServiceTest {
         when(userRepository.count()).thenReturn(1L);
         when(userRepository.countByEnabledTrue()).thenReturn(1L);
         when(userRepository.findAllByOrderByCreatedAtAsc()).thenReturn(List.of(user));
-        when(requestRepository.findTop8ByOrderByCreatedAtDesc()).thenReturn(List.of(a, b));
+        when(requestRepository.findTop8ByDeletedFalseOrderByCreatedAtDesc()).thenReturn(List.of(a, b));
 
         var d = requestService.dashboard();
 
@@ -670,7 +685,7 @@ class BookRequestServiceTest {
     void myUpdates_returnsMeaningfulEventsForOwnRequests() {
         BookRequest request = sampleRequest(300);
         ReflectionTestUtils.setField(request, "id", 1L);
-        when(requestRepository.findByUserIdOrderByCreatedAtDesc(7L))
+        when(requestRepository.findByUserIdAndDeletedFalseOrderByCreatedAtDesc(7L))
                 .thenReturn(List.of(request));
         var statusEvent = new com.sarat.bookrequest.model.RequestEvent(
                 1L, "Gitagovinda", "STATUS_CHANGED", "Status: New → OCR");
@@ -699,12 +714,59 @@ class BookRequestServiceTest {
         when(userRepository.count()).thenReturn(1L);
         when(userRepository.countByEnabledTrue()).thenReturn(1L);
         when(userRepository.findAllByOrderByCreatedAtAsc()).thenReturn(List.of(user));
-        when(requestRepository.findTop8ByOrderByCreatedAtDesc()).thenReturn(List.of(a, b));
+        when(requestRepository.findTop8ByDeletedFalseOrderByCreatedAtDesc()).thenReturn(List.of(a, b));
 
         var d = requestService.dashboard();
 
         assertEquals(1, d.staleCount()); // only the open one counts
         assertEquals(1, d.staleRequests().size());
+    }
+
+    @Test
+    void eta_estimatedForInProgressWithPace() {
+        BookRequest request = sampleRequest(300);
+        request.setStatus(RequestStatus.IN_PROGRESS);
+        request.setPagesDelivered(150);
+        request.setRequestDate(java.time.LocalDateTime.now().minusDays(10));
+
+        var response = com.sarat.bookrequest.dto.AdminBookRequestResponse.from(request);
+
+        assertNotNull(response.estimatedCompletionDate());
+        assertTrue(response.estimatedCompletionDate()
+                .isAfter(java.time.LocalDateTime.now()));
+    }
+
+    @Test
+    void eta_nullForNewRequest() {
+        BookRequest request = sampleRequest(300);
+
+        var response = com.sarat.bookrequest.dto.AdminBookRequestResponse.from(request);
+
+        assertNull(response.estimatedCompletionDate());
+    }
+
+    @Test
+    void dashboard_categoryCounts() {
+        BookRequest a = sampleRequest(300);
+        a.setCategory("Upanishad");
+        BookRequest b = sampleRequest(100);
+        b.setCategory("Upanishad");
+        b.setStatus(RequestStatus.COMPLETED);
+        BookRequest c = sampleRequest(50);
+        when(requestRepository.findAll()).thenReturn(List.of(a, b, c));
+        when(userRepository.count()).thenReturn(1L);
+        when(userRepository.countByEnabledTrue()).thenReturn(1L);
+        when(userRepository.findAllByOrderByCreatedAtAsc()).thenReturn(List.of(user));
+        when(requestRepository.findTop8ByDeletedFalseOrderByCreatedAtDesc())
+                .thenReturn(List.of(a, b, c));
+
+        var d = requestService.dashboard();
+
+        assertEquals(2, d.categoryCounts().size());
+        assertEquals("Upanishad", d.categoryCounts().get(0).category());
+        assertEquals(2, d.categoryCounts().get(0).total());
+        assertEquals(1, d.categoryCounts().get(0).completed());
+        assertEquals("Other", d.categoryCounts().get(1).category());
     }
 
     @Test
@@ -724,7 +786,7 @@ class BookRequestServiceTest {
         when(userRepository.count()).thenReturn(5L);
         when(userRepository.countByEnabledTrue()).thenReturn(4L);
         when(userRepository.findAllByOrderByCreatedAtAsc()).thenReturn(List.of(user));
-        when(requestRepository.findTop8ByOrderByCreatedAtDesc()).thenReturn(List.of(b, a));
+        when(requestRepository.findTop8ByDeletedFalseOrderByCreatedAtDesc()).thenReturn(List.of(b, a));
 
         var d = requestService.dashboard();
 
@@ -767,7 +829,7 @@ class BookRequestServiceTest {
         when(userRepository.count()).thenReturn(1L);
         when(userRepository.countByEnabledTrue()).thenReturn(1L);
         when(userRepository.findAllByOrderByCreatedAtAsc()).thenReturn(List.of(user));
-        when(requestRepository.findTop8ByOrderByCreatedAtDesc()).thenReturn(List.of(a, b));
+        when(requestRepository.findTop8ByDeletedFalseOrderByCreatedAtDesc()).thenReturn(List.of(a, b));
 
         var d = requestService.dashboard();
 

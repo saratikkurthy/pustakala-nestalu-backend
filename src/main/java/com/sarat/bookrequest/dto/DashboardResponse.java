@@ -29,8 +29,16 @@ public record DashboardResponse(
         List<AdminBookRequestResponse> dueThisWeek,
         List<AdminBookRequestResponse> updatedToday,
         long staleCount,
-        List<AdminBookRequestResponse> staleRequests
+        List<AdminBookRequestResponse> staleRequests,
+        List<CategoryCount> categoryCounts
 ) {
+    /** Requests grouped by category (uncategorized shown as "Other"). */
+    public record CategoryCount(
+            String category,
+            long total,
+            long completed
+    ) {
+    }
     /** One row of the per-user progress table. */
     public record UserSummary(
             String loginId,

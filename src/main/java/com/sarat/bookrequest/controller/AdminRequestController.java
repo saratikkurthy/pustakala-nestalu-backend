@@ -102,11 +102,23 @@ public class AdminRequestController {
         return ResponseEntity.ok(requestService.bulkUpdate(request));
     }
 
-    /** Delete a request (e.g. a duplicate entry). */
+    /** Delete a request (e.g. a duplicate entry) — soft delete to recycle bin. */
     @DeleteMapping("/{id}")
     public ResponseEntity<Void> deleteRequest(@PathVariable Long id) {
         requestService.deleteRequest(id);
         return ResponseEntity.noContent().build();
+    }
+
+    /** Recycle bin: soft-deleted requests. */
+    @GetMapping("/deleted")
+    public ResponseEntity<List<AdminBookRequestResponse>> deletedRequests() {
+        return ResponseEntity.ok(requestService.deletedRequests());
+    }
+
+    /** Restore a soft-deleted request. */
+    @PostMapping("/{id}/restore")
+    public ResponseEntity<AdminBookRequestResponse> restoreRequest(@PathVariable Long id) {
+        return ResponseEntity.ok(requestService.restoreRequest(id));
     }
 
     /** Activity history of one request, newest first. */
