@@ -80,10 +80,8 @@ public class BookRequestService {
         AppUser user = userRepository.findById(dto.userId())
                 .orElseThrow(() -> new NotFoundException("User not found."));
         int delivered = dto.pagesDelivered() == null ? 0 : dto.pagesDelivered();
-        if (dto.pagesRequested() != null && delivered > dto.pagesRequested()) {
-            throw new BadRequestException(
-                    "pagesDelivered cannot exceed pagesRequested (" + dto.pagesRequested() + ").");
-        }
+        // Delivered pages may be more or less than requested (actual book
+        // size can differ from the estimate) — no upper-bound check.
         BookRequest request = new BookRequest(
                 user,
                 dto.personName(),
@@ -226,11 +224,7 @@ public class BookRequestService {
         if (pagesDelivered < 0) {
             throw new BadRequestException("pagesDelivered cannot be negative.");
         }
-        Integer requested = request.getPagesRequested();
-        if (requested != null && pagesDelivered > requested) {
-            throw new BadRequestException(
-                    "pagesDelivered cannot exceed pagesRequested (" + requested + ").");
-        }
+        // No upper bound: delivered pages can exceed the requested estimate.
         request.setPagesDelivered(pagesDelivered);
         return AdminBookRequestResponse.from(requestRepository.save(request));
     }
@@ -302,10 +296,7 @@ public class BookRequestService {
         if (delivered < 0) {
             throw new BadRequestException("pagesDelivered cannot be negative.");
         }
-        if (pagesRequested != null && delivered > pagesRequested) {
-            throw new BadRequestException(
-                    "pagesDelivered cannot exceed pagesRequested (" + pagesRequested + ").");
-        }
+        // No upper bound: delivered pages can exceed the requested estimate.
         LocalDate requestDate = parseDate(value(row, columns, "requestdate"));
         RequestStatus status = parseStatus(value(row, columns, "status"));
 

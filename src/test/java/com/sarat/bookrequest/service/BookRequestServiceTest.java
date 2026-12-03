@@ -160,12 +160,13 @@ class BookRequestServiceTest {
     }
 
     @Test
-    void updatePagesDelivered_aboveRequested_throwsBadRequest() {
+    void updatePagesDelivered_aboveRequested_ok() {
         BookRequest request = sampleRequest(300);
         when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
 
-        assertThrows(BadRequestException.class,
-                () -> requestService.updatePagesDelivered(1L, 301));
+        AdminBookRequestResponse response = requestService.updatePagesDelivered(1L, 350);
+
+        assertEquals(350, response.pagesDelivered());
     }
 
     @Test
@@ -242,12 +243,14 @@ class BookRequestServiceTest {
     }
 
     @Test
-    void adminCreateRequest_deliveredAboveRequested_throwsBadRequest() {
+    void adminCreateRequest_deliveredAboveRequested_ok() {
         when(userRepository.findById(7L)).thenReturn(Optional.of(user));
 
-        assertThrows(BadRequestException.class, () -> requestService.adminCreateRequest(
+        AdminBookRequestResponse response = requestService.adminCreateRequest(
                 new AdminCreateBookRequestRequest(7L, "Ram Kumar", "ram@example.com",
-                        "Gitagovinda", 300, 301, null, null, null, null, null)));
+                        "Gitagovinda", 300, 350, null, null, null, null, null));
+
+        assertEquals(350, response.pagesDelivered());
     }
 
     @Test
@@ -281,10 +284,9 @@ class BookRequestServiceTest {
 
         var result = requestService.importRequests(csv);
 
-        assertEquals(1, result.imported());
-        assertEquals(2, result.failed());
+        assertEquals(2, result.imported()); // over-delivery is allowed
+        assertEquals(1, result.failed());
         assertEquals(3, result.errors().get(0).row()); // line 3 (header is line 1)
-        assertEquals(4, result.errors().get(1).row());
     }
 
     @Test
