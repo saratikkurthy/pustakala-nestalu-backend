@@ -2,6 +2,7 @@ package com.sarat.bookrequest.service;
 
 import com.sarat.bookrequest.dto.CreateUserRequest;
 import com.sarat.bookrequest.dto.ImportResultResponse;
+import com.sarat.bookrequest.dto.UpdateUserRequest;
 import com.sarat.bookrequest.dto.UserResponse;
 import com.sarat.bookrequest.exception.BadRequestException;
 import com.sarat.bookrequest.exception.ConflictException;
@@ -140,6 +141,33 @@ public class UserService {
         return userRepository.findAllByOrderByCreatedAtAsc().stream()
                 .map(UserResponse::from)
                 .toList();
+    }
+
+    /**
+     * Admin edit of a user's display name, email and (optionally) role.
+     * loginId never changes. A blank email clears the stored email.
+     * The last remaining ADMIN cannot be demoted (lockout guard, same
+     * spirit as "admin accounts cannot be disabled").
+     */
+    @Transactional
+    public UserResponse updateUser(Long id, UpdateUserRequest request) {
+        AppUser user = getUser(id);
+        String email = request.email() == null || request.email().isBlank()
+                ? null : request.email().trim();
+        if (email != null && !email.contains("@")) {
+            throw new BadRequestException("email '" + email + "' is not valid.");
+        }
+        if (request.role() != null && request.role() != user.getRole()) {
+            if (user.getRole() == Role.ADMIN
+                    && userRepository.countByRole(Role.ADMIN) <= 1) {
+                throw new BadRequestException(
+                        "Cannot change the role of the last admin account.");
+            }
+            user.setRole(request.role());
+        }
+        user.setDisplayName(request.displayName().trim());
+        user.setEmail(email);
+        return UserResponse.from(userRepository.save(user));
     }
 
     @Transactional

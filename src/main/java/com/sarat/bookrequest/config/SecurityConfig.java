@@ -56,6 +56,8 @@ public class SecurityConfig {
                                 "/api/admin/announcements/**").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.POST, "/api/admin/dashboard/test-email")
                                 .hasRole("ADMIN")
+                        .requestMatchers("/api/admin/backup")
+                                .hasRole("ADMIN")
                         // Everything else under /api/admin/** (requests
                         // read/update/status/pages/notes/priority/bulk,
                         // dashboard, notifications, activity) is open to
@@ -81,7 +83,9 @@ public class SecurityConfig {
         config.setAllowedOriginPatterns(List.of("*"));
         config.setAllowedMethods(List.of("GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"));
         config.setAllowedHeaders(List.of("Authorization", "Content-Type"));
-        config.setExposedHeaders(List.of("Authorization"));
+        // Content-Disposition is exposed so the backup download can read
+        // the server-provided filename from the fetch response.
+        config.setExposedHeaders(List.of("Authorization", "Content-Disposition"));
         config.setAllowCredentials(false);
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
         source.registerCorsConfiguration("/api/**", config);

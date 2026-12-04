@@ -2,6 +2,7 @@ package com.sarat.bookrequest.controller;
 
 import com.sarat.bookrequest.dto.AdminBookRequestResponse;
 import com.sarat.bookrequest.dto.AdminCreateBookRequestRequest;
+import com.sarat.bookrequest.dto.BookLinkRequest;
 import com.sarat.bookrequest.dto.BulkUpdateRequest;
 import com.sarat.bookrequest.dto.CompletedDateRequest;
 import com.sarat.bookrequest.dto.CreateNoteRequest;
@@ -102,6 +103,13 @@ public class AdminRequestController {
             @PathVariable Long id, @Valid @RequestBody GeneratedBookNameRequest request) {
         return ResponseEntity.ok(
                 requestService.updateGeneratedBookName(id, request.generatedBookName()));
+    }
+
+    @PatchMapping("/{id}/book-link")
+    public ResponseEntity<AdminBookRequestResponse> updateBookLink(
+            @PathVariable Long id, @Valid @RequestBody BookLinkRequest request) {
+        return ResponseEntity.ok(
+                requestService.updateBookLink(id, request.bookLink()));
     }
 
     /** Bulk update: set status / pages delivered / priority on many requests. */

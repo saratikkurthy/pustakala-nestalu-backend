@@ -1094,6 +1094,27 @@ public class BookRequestService {
     }
 
     /**
+     * Admin sets (or clears, with null/blank) the book link — the URL of
+     * the finished book, e.g. a PDF uploaded to Cloudinary from the
+     * Update Progress popup.
+     */
+    @Transactional
+    public AdminBookRequestResponse updateBookLink(Long id, String bookLink) {
+        BookRequest request = getRequest(id);
+        String newLink = bookLink == null || bookLink.isBlank()
+                ? null : bookLink.trim();
+        String oldLink = request.getBookLink();
+        request.setBookLink(newLink);
+        BookRequest saved = requestRepository.save(request);
+        if (!java.util.Objects.equals(oldLink, newLink)) {
+            logEvent(saved, "EDITED", newLink == null
+                    ? "Book link cleared"
+                    : "Book link set to \"" + newLink + "\"");
+        }
+        return toAdminResponse(saved);
+    }
+
+    /**
      * Bulk-import book requests from CSV text (admin initial setup).
      * The first row must be a header naming the columns; loginId and
      * bookTitle are required, everything else is optional:

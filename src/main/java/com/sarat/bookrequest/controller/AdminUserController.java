@@ -4,6 +4,7 @@ import com.sarat.bookrequest.dto.CreateUserRequest;
 import com.sarat.bookrequest.dto.EnabledRequest;
 import com.sarat.bookrequest.dto.ImportResultResponse;
 import com.sarat.bookrequest.dto.ResetPasswordRequest;
+import com.sarat.bookrequest.dto.UpdateUserRequest;
 import com.sarat.bookrequest.dto.UserResponse;
 import com.sarat.bookrequest.service.UserService;
 import jakarta.validation.Valid;
@@ -13,6 +14,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -44,6 +46,13 @@ public class AdminUserController {
     @GetMapping
     public ResponseEntity<List<UserResponse>> listUsers() {
         return ResponseEntity.ok(userService.listUsers());
+    }
+
+    /** Edit a user's display name, email and role (loginId is fixed). */
+    @PutMapping("/{id}")
+    public ResponseEntity<UserResponse> updateUser(@PathVariable Long id,
+                                                   @Valid @RequestBody UpdateUserRequest request) {
+        return ResponseEntity.ok(userService.updateUser(id, request));
     }
 
     @PatchMapping("/{id}/enabled")

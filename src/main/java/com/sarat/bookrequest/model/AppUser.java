@@ -26,7 +26,10 @@ public class AppUser {
     @Column(nullable = false, length = 150)
     private String displayName;
 
-    @Column(nullable = false, length = 200)
+    // Nullable: an admin may clear a user's email (no email on file).
+    // UserEmailNullableFix drops the original NOT NULL constraint at
+    // startup, since ddl-auto=update never alters it.
+    @Column(length = 200)
     private String email;
 
     @Column(nullable = false)
@@ -99,6 +102,10 @@ public class AppUser {
 
     public Role getRole() {
         return role;
+    }
+
+    public void setRole(Role role) {
+        this.role = role;
     }
 
     public boolean isEnabled() {

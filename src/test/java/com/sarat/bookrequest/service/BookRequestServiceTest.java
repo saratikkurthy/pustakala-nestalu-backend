@@ -1263,6 +1263,20 @@ class BookRequestServiceTest {
     }
 
     @Test
+    void updateBookLink_setsTrimsAndClears() {
+        BookRequest request = sampleRequest(300);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+
+        AdminBookRequestResponse updated = requestService.updateBookLink(
+                1L, "  https://res.cloudinary.com/demo/book.pdf  ");
+        assertEquals("https://res.cloudinary.com/demo/book.pdf", updated.bookLink());
+        verify(eventRepository).save(any());
+
+        AdminBookRequestResponse cleared = requestService.updateBookLink(1L, "  ");
+        assertNull(cleared.bookLink());
+    }
+
+    @Test
     void dashboard_languageCounts() {
         BookRequest a = sampleRequest(300);
         a.setLanguage("Sanskrit");

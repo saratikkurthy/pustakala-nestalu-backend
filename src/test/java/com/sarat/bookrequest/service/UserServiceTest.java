@@ -1,6 +1,7 @@
 package com.sarat.bookrequest.service;
 
 import com.sarat.bookrequest.dto.CreateUserRequest;
+import com.sarat.bookrequest.dto.UpdateUserRequest;
 import com.sarat.bookrequest.dto.UserResponse;
 import com.sarat.bookrequest.exception.BadRequestException;
 import com.sarat.bookrequest.exception.ConflictException;
@@ -23,6 +24,7 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -185,5 +187,79 @@ class UserServiceTest {
     void importUsers_missingHeader_throwsBadRequest() {
         assertThrows(BadRequestException.class,
                 () -> userService.importUsers("loginId,displayName\nram,Ram\n"));
+    }
+
+    @Test
+    void updateUser_changesNameEmailAndRole() {
+        stubEncoder();
+        AppUser user = new AppUser("ram", "Ram Kumar", "ram@example.com", "hash", Role.USER);
+        when(userRepository.findById(1L)).thenReturn(Optional.of(user));
+
+        UserResponse response = userService.updateUser(1L,
+                new UpdateUserRequest("  Rama Rao  ", " rama@example.com ", Role.HELPER));
+
+        assertEquals("ram", response.loginId());
+        assertEquals("Rama Rao", response.displayName());
+        assertEquals("rama@example.com", response.email());
+        assertEquals("HELPER", response.role());
+        assertEquals("Rama Rao", user.getDisplayName());
+        assertEquals(Role.HELPER, user.getRole());
+    }
+
+    @Test
+    void updateUser_blankEmail_clearsEmailAndKeepsRole() {
+        stubEncoder();
+        AppUser user = new AppUser("ram", "Ram Kumar", "ram@example.com", "hash", Role.USER);
+        when(userRepository.findById(1L)).thenReturn(Optional.of(user));
+
+        UserResponse response = userService.updateUser(1L,
+                new UpdateUserRequest("Ram Kumar", "  ", null));
+
+        assertNull(response.email());
+        assertEquals("USER", response.role());
+        assertNull(user.getEmail());
+    }
+
+    @Test
+    void updateUser_invalidEmail_throwsBadRequest() {
+        AppUser user = new AppUser("ram", "Ram Kumar", "ram@example.com", "hash", Role.USER);
+        when(userRepository.findById(1L)).thenReturn(Optional.of(user));
+
+        assertThrows(BadRequestException.class, () -> userService.updateUser(1L,
+                new UpdateUserRequest("Ram Kumar", "not-an-email", null)));
+        assertEquals("ram@example.com", user.getEmail());
+    }
+
+    @Test
+    void updateUser_demotingLastAdmin_throwsBadRequest() {
+        AppUser admin = new AppUser("admin", "Admin", "a@example.com", "hash", Role.ADMIN);
+        when(userRepository.findById(1L)).thenReturn(Optional.of(admin));
+        when(userRepository.countByRole(Role.ADMIN)).thenReturn(1L);
+
+        assertThrows(BadRequestException.class, () -> userService.updateUser(1L,
+                new UpdateUserRequest("Admin", "a@example.com", Role.USER)));
+        assertEquals(Role.ADMIN, admin.getRole());
+    }
+
+    @Test
+    void updateUser_demotingAdminWhenAnotherExists_ok() {
+        stubEncoder();
+        AppUser admin = new AppUser("admin2", "Second Admin", "b@example.com", "hash", Role.ADMIN);
+        when(userRepository.findById(2L)).thenReturn(Optional.of(admin));
+        when(userRepository.countByRole(Role.ADMIN)).thenReturn(2L);
+
+        UserResponse response = userService.updateUser(2L,
+                new UpdateUserRequest("Second Admin", "b@example.com", Role.HELPER));
+
+        assertEquals("HELPER", response.role());
+        assertEquals(Role.HELPER, admin.getRole());
+    }
+
+    @Test
+    void updateUser_unknownUser_throwsNotFound() {
+        when(userRepository.findById(99L)).thenReturn(Optional.empty());
+
+        assertThrows(NotFoundException.class, () -> userService.updateUser(99L,
+                new UpdateUserRequest("Nobody", null, null)));
     }
 }
