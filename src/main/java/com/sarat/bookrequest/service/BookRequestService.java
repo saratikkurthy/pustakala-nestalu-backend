@@ -192,7 +192,7 @@ public class BookRequestService {
                         counts.getOrDefault(r.getId(), 0L),
                         progressPoints(r, events.getOrDefault(r.getId(), List.of())),
                         positions.get(r.getId()),
-                        assignees.get(r.getAssigneeId()),
+                        r.getAssigneeId() == null ? null : assignees.get(r.getAssigneeId()),
                         files.getOrDefault(r.getId(), List.of())))
                 .toList();
     }
@@ -211,7 +211,7 @@ public class BookRequestService {
                             progressPoints(r, events.getOrDefault(r.getId(), List.of())),
                             others.size(),
                             others,
-                            assignees.get(r.getAssigneeId()),
+                            r.getAssigneeId() == null ? null : assignees.get(r.getAssigneeId()),
                             files.getOrDefault(r.getId(), List.of()));
                 })
                 .toList();

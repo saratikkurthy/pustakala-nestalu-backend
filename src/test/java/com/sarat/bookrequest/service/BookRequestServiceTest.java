@@ -131,6 +131,20 @@ class BookRequestServiceTest {
     }
 
     @Test
+    void allRequests_unassignedBook_hasNullAssigneeName() {
+        // Regression: assigneeNames() returns Map.of() when nobody is assigned,
+        // and Map.of().get(null) throws NPE — unassigned books must not break the list.
+        when(requestRepository.findAllByDeletedFalseOrderByPriorityDescRequestDateAscCreatedAtAsc())
+                .thenReturn(List.of(sampleRequest(10)));
+
+        List<AdminBookRequestResponse> result = requestService.allRequests();
+
+        assertEquals(1, result.size());
+        assertNull(result.get(0).assigneeId());
+        assertNull(result.get(0).assigneeName());
+    }
+
+    @Test
     void updateStatus_toCompleted_setsCompletedDate() {
         BookRequest request = sampleRequest(300);
         when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
