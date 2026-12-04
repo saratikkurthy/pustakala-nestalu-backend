@@ -3,6 +3,7 @@ package com.sarat.bookrequest.controller;
 import com.sarat.bookrequest.dto.AdminBookRequestResponse;
 import com.sarat.bookrequest.dto.AdminCreateBookRequestRequest;
 import com.sarat.bookrequest.dto.AssignRequest;
+import com.sarat.bookrequest.dto.BatchCompleteRequest;
 import com.sarat.bookrequest.dto.BookFileResponse;
 import com.sarat.bookrequest.dto.BookLinkRequest;
 import com.sarat.bookrequest.dto.BulkUpdateRequest;
@@ -156,6 +157,16 @@ public class AdminRequestController {
     public ResponseEntity<List<AdminBookRequestResponse>> bulkUpdate(
             @Valid @RequestBody BulkUpdateRequest request) {
         return ResponseEntity.ok(requestService.bulkUpdate(request));
+    }
+
+    /**
+     * Complete many books at once with one shared book link and/or
+     * generated book name. Already-completed books are skipped.
+     */
+    @PostMapping("/batch-complete")
+    public ResponseEntity<List<AdminBookRequestResponse>> batchComplete(
+            @Valid @RequestBody BatchCompleteRequest request) {
+        return ResponseEntity.ok(requestService.batchComplete(request));
     }
 
     /**

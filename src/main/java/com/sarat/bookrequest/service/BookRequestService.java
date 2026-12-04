@@ -3,6 +3,7 @@ package com.sarat.bookrequest.service;
 import com.sarat.bookrequest.dto.ActivityEventResponse;
 import com.sarat.bookrequest.dto.AdminBookRequestResponse;
 import com.sarat.bookrequest.dto.AdminCreateBookRequestRequest;
+import com.sarat.bookrequest.dto.BatchCompleteRequest;
 import com.sarat.bookrequest.dto.BookFileResponse;
 import com.sarat.bookrequest.dto.BookRequestResponse;
 import com.sarat.bookrequest.dto.BulkUpdateRequest;
@@ -13,6 +14,7 @@ import com.sarat.bookrequest.dto.ImportResultResponse;
 import com.sarat.bookrequest.dto.MergeRequestsRequest;
 import com.sarat.bookrequest.dto.MergeSuggestionResponse;
 import com.sarat.bookrequest.dto.NoteResponse;
+import com.sarat.bookrequest.dto.PlanTodayResponse;
 import com.sarat.bookrequest.dto.ProgressPoint;
 import com.sarat.bookrequest.dto.RequestEventResponse;
 import com.sarat.bookrequest.dto.RequestSummaryResponse;
@@ -22,6 +24,7 @@ import com.sarat.bookrequest.dto.UserUpdateResponse;
 import com.sarat.bookrequest.exception.BadRequestException;
 import com.sarat.bookrequest.exception.ConflictException;
 import com.sarat.bookrequest.exception.NotFoundException;
+import com.sarat.bookrequest.model.AppSetting;
 import com.sarat.bookrequest.model.AppUser;
 import com.sarat.bookrequest.model.BookFile;
 import com.sarat.bookrequest.model.BookRequest;
@@ -29,6 +32,7 @@ import com.sarat.bookrequest.model.RequestEvent;
 import com.sarat.bookrequest.model.RequestNote;
 import com.sarat.bookrequest.model.RequestStatus;
 import com.sarat.bookrequest.model.Role;
+import com.sarat.bookrequest.repository.AppSettingRepository;
 import com.sarat.bookrequest.repository.AppUserRepository;
 import com.sarat.bookrequest.repository.BookFileRepository;
 import com.sarat.bookrequest.repository.BookRequestRepository;
@@ -41,6 +45,8 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.YearMonth;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
@@ -60,6 +66,13 @@ public class BookRequestService {
     private final RequestNoteRepository noteRepository;
     private final NotificationService notificationService;
     private final BookFileRepository fileRepository;
+    private final AppSettingRepository settingRepository;
+
+    /** Setting key of the admin's daily page-delivery target. */
+    static final String DAILY_TARGET_KEY = "dailyTargetPages";
+
+    /** "Today" for the daily target is the admin's local day. */
+    private static final ZoneId ADMIN_ZONE = ZoneId.of("America/Chicago");
 
     public BookRequestService(BookRequestRepository requestRepository,
                               AppUserRepository userRepository,
@@ -67,7 +80,8 @@ public class BookRequestService {
                               RequestEventRepository eventRepository,
                               RequestNoteRepository noteRepository,
                               NotificationService notificationService,
-                              BookFileRepository fileRepository) {
+                              BookFileRepository fileRepository,
+                              AppSettingRepository settingRepository) {
         this.requestRepository = requestRepository;
         this.userRepository = userRepository;
         this.emailService = emailService;
@@ -75,6 +89,7 @@ public class BookRequestService {
         this.noteRepository = noteRepository;
         this.notificationService = notificationService;
         this.fileRepository = fileRepository;
+        this.settingRepository = settingRepository;
     }
 
     private void logEvent(BookRequest request, String type, String description) {
@@ -496,6 +511,119 @@ public class BookRequestService {
         }
     }
 
+    /**
+     * Pages delta (new − old) from a PAGES_UPDATED description
+     * ("Pages delivered: 10 → 120" or the bulk variant
+     * "Bulk update — Pages delivered: 10 → 120"), or null when the
+     * description does not parse. Negative deltas (corrections) count
+     * as-is.
+     */
+    static Integer parsePagesDelta(String description) {
+        if (description == null) {
+            return null;
+        }
+        int arrow = description.lastIndexOf('→');
+        if (arrow < 0) {
+            return null;
+        }
+        Integer newPages = parseDeliveredPages(description);
+        if (newPages == null) {
+            return null;
+        }
+        // Old total: the run of digits immediately before the arrow.
+        int end = arrow - 1;
+        while (end >= 0 && Character.isWhitespace(description.charAt(end))) {
+            end--;
+        }
+        int start = end;
+        while (start >= 0 && Character.isDigit(description.charAt(start))) {
+            start--;
+        }
+        if (start == end) {
+            return null;
+        }
+        try {
+            int oldPages = Integer.parseInt(description.substring(start + 1, end + 1));
+            return newPages - oldPages;
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    /** Sum of pages deltas over PAGES_UPDATED events (unparseable = 0). */
+    static int pagesDeltaSum(List<RequestEvent> events) {
+        if (events == null) {
+            return 0;
+        }
+        int sum = 0;
+        for (RequestEvent e : events) {
+            if (!"PAGES_UPDATED".equals(e.getEventType())) {
+                continue;
+            }
+            Integer delta = parsePagesDelta(e.getDescription());
+            if (delta != null) {
+                sum += delta;
+            }
+        }
+        return sum;
+    }
+
+    /**
+     * [start, end) of "today" (America/Chicago) as server-local
+     * LocalDateTime bounds, matching how event createdAt values are
+     * stored (LocalDateTime.now() in the JVM's zone).
+     */
+    static LocalDateTime[] chicagoTodayWindow() {
+        LocalDate today = LocalDate.now(ADMIN_ZONE);
+        ZonedDateTime start = today.atStartOfDay(ADMIN_ZONE);
+        LocalDateTime from = start.withZoneSameInstant(ZoneId.systemDefault()).toLocalDateTime();
+        return new LocalDateTime[]{from, from.plusDays(1)};
+    }
+
+    /** Pages delivered today: sum of today's PAGES_UPDATED deltas. */
+    private int pagesDeliveredToday() {
+        LocalDateTime[] window = chicagoTodayWindow();
+        List<RequestEvent> events = eventRepository
+                .findByEventTypeAndCreatedAtGreaterThanEqualAndCreatedAtLessThan(
+                        "PAGES_UPDATED", window[0], window[1]);
+        return pagesDeltaSum(events);
+    }
+
+    /** The daily page-delivery target, or null when none is set. */
+    @Transactional(readOnly = true)
+    public Integer getDailyTargetPages() {
+        return settingRepository.findBySettingKey(DAILY_TARGET_KEY)
+                .map(AppSetting::getSettingValue)
+                .map(v -> {
+                    try {
+                        return Integer.valueOf(v.trim());
+                    } catch (NumberFormatException | NullPointerException e) {
+                        return null;
+                    }
+                })
+                .orElse(null);
+    }
+
+    /**
+     * Set the daily page-delivery target. pages must be ≥ 0; 0 (or
+     * null) clears the target. Returns the new target (null = cleared).
+     */
+    @Transactional
+    public Integer setDailyTargetPages(Integer pages) {
+        if (pages != null && pages < 0) {
+            throw new BadRequestException("pages cannot be negative.");
+        }
+        if (pages == null || pages == 0) {
+            settingRepository.deleteBySettingKey(DAILY_TARGET_KEY);
+            return null;
+        }
+        AppSetting setting = settingRepository.findBySettingKey(DAILY_TARGET_KEY)
+                .orElseGet(() -> new AppSetting(DAILY_TARGET_KEY, null));
+        setting.setSettingValue(String.valueOf(pages));
+        settingRepository.save(setting);
+        return pages;
+    }
+
     private static String preview(String text) {
         String t = text.trim();
         return t.length() > 120 ? t.substring(0, 120) + "…" : t;
@@ -811,15 +939,7 @@ public class BookRequestService {
 
         // Queue completion forecast: delivery pace over the last 30 days
         // (pages of books COMPLETED in that window / 30) vs pending pages.
-        LocalDateTime thirtyDaysAgo = now.minusDays(30);
-        long recentDelivered = all.stream()
-                .filter(r -> r.getStatus() == RequestStatus.COMPLETED
-                        && r.getCompletedDate() != null
-                        && !r.getCompletedDate().isBefore(thirtyDaysAgo)
-                        && !r.getCompletedDate().isAfter(now))
-                .mapToLong(BookRequest::getPagesDelivered)
-                .sum();
-        double pagesPerDay = Math.round(recentDelivered / 30.0 * 10.0) / 10.0;
+        double pagesPerDay = recentPagesPerDay(all, now);
         LocalDate estimatedClearDate = pagesPerDay > 0
                 ? now.toLocalDate().plusDays((long) Math.ceil(pendingPages / pagesPerDay))
                 : null;
@@ -854,7 +974,95 @@ public class BookRequestService {
                 staleRequests,
                 categoryCounts,
                 languageCounts,
-                forecast);
+                forecast,
+                getDailyTargetPages(),
+                pagesDeliveredToday());
+    }
+
+    /**
+     * Recent delivery pace: pages of books COMPLETED in the last 30
+     * days divided by 30, rounded to one decimal.
+     */
+    private double recentPagesPerDay(List<BookRequest> all, LocalDateTime now) {
+        LocalDateTime thirtyDaysAgo = now.minusDays(30);
+        long recentDelivered = all.stream()
+                .filter(r -> r.getStatus() == RequestStatus.COMPLETED
+                        && r.getCompletedDate() != null
+                        && !r.getCompletedDate().isBefore(thirtyDaysAgo)
+                        && !r.getCompletedDate().isAfter(now))
+                .mapToLong(BookRequest::getPagesDelivered)
+                .sum();
+        return Math.round(recentDelivered / 30.0 * 10.0) / 10.0;
+    }
+
+    /**
+     * "Plan my day": pick open, unmerged books in worklist priority
+     * order (priority → overdue → due within 7 days → stale → oldest)
+     * until their remaining pages reach the target, including the
+     * book that crosses the line.
+     */
+    @Transactional(readOnly = true)
+    public PlanTodayResponse planToday(Integer pagesParam) {
+        int target = resolvePlanTarget(pagesParam);
+        LocalDateTime now = LocalDateTime.now();
+        List<BookRequest> open = new ArrayList<>(openQueue());
+        open.sort(planOrder(now));
+        List<BookRequest> picked = new ArrayList<>();
+        int planned = 0;
+        for (BookRequest r : open) {
+            picked.add(r);
+            planned += remainingPages(r);
+            if (planned >= target) {
+                break;
+            }
+        }
+        return new PlanTodayResponse(target, planned, toAdminResponses(picked));
+    }
+
+    /** Plan target: explicit pages → daily target → recent pace → 500. */
+    private int resolvePlanTarget(Integer pagesParam) {
+        if (pagesParam != null && pagesParam > 0) {
+            return pagesParam;
+        }
+        Integer dailyTarget = getDailyTargetPages();
+        if (dailyTarget != null && dailyTarget > 0) {
+            return dailyTarget;
+        }
+        List<BookRequest> all = requestRepository.findAll().stream()
+                .filter(r -> !r.isDeleted())
+                .toList();
+        long pace = Math.round(recentPagesPerDay(all, LocalDateTime.now()));
+        return pace > 0 ? (int) pace : 500;
+    }
+
+    /** Worklist priority tier for plan ordering (lower = sooner). */
+    private static int planTier(BookRequest r, LocalDateTime now) {
+        if (r.isPriority()) {
+            return 0;
+        }
+        if (r.getDueDate() != null && r.getDueDate().isBefore(now)) {
+            return 1;
+        }
+        if (r.getDueDate() != null && !r.getDueDate().isAfter(now.plusDays(7))) {
+            return 2;
+        }
+        if (r.getUpdatedAt() != null && r.getUpdatedAt().isBefore(now.minusDays(14))) {
+            return 3;
+        }
+        return 4;
+    }
+
+    private static Comparator<BookRequest> planOrder(LocalDateTime now) {
+        return Comparator.comparingInt((BookRequest r) -> planTier(r, now))
+                .thenComparing(BookRequest::getRequestDate,
+                        Comparator.nullsLast(Comparator.naturalOrder()))
+                .thenComparing(BookRequest::getId,
+                        Comparator.nullsLast(Comparator.naturalOrder()));
+    }
+
+    private static int remainingPages(BookRequest r) {
+        int requested = r.getPagesRequested() == null ? 0 : r.getPagesRequested();
+        return Math.max(0, requested - r.getPagesDelivered());
     }
 
     private long countStatus(List<BookRequest> requests, RequestStatus status) {
@@ -974,7 +1182,17 @@ public class BookRequestService {
 
     @Transactional
     public AdminBookRequestResponse updateStatus(Long id, RequestStatus newStatus) {
-        BookRequest request = getRequest(id);
+        return applyStatusChange(getRequest(id), newStatus);
+    }
+
+    /**
+     * The one status-change path (also used by batch-complete):
+     * completing stamps the completed date, auto-fills delivered
+     * pages from the requested count, logs the change, emails the
+     * requester and completes merged secondaries.
+     */
+    private AdminBookRequestResponse applyStatusChange(BookRequest request,
+                                                       RequestStatus newStatus) {
         boolean wasCompleted = request.getStatus() == RequestStatus.COMPLETED;
         RequestStatus oldStatus = request.getStatus();
         if (newStatus == RequestStatus.COMPLETED) {
@@ -1003,6 +1221,56 @@ public class BookRequestService {
             propagateCompletionToMerged(saved);
         }
         return toAdminResponse(saved);
+    }
+
+    /**
+     * Complete many books at once with one shared book link and/or
+     * generated book name (e.g. one PDF covering several requests).
+     * The link/name are set first so the completion email includes
+     * them, then each book goes through the normal completion path
+     * (auto-filled pages, completed date, email, merge propagation).
+     * Already-completed books are returned unchanged; unknown ids are
+     * skipped, like bulk update.
+     */
+    @Transactional
+    public List<AdminBookRequestResponse> batchComplete(BatchCompleteRequest dto) {
+        if (dto.ids() == null || dto.ids().isEmpty()) {
+            throw new BadRequestException("ids must not be empty.");
+        }
+        String bookLink = dto.bookLink() == null || dto.bookLink().isBlank()
+                ? null : dto.bookLink().trim();
+        String generatedBookName = dto.generatedBookName() == null
+                || dto.generatedBookName().isBlank()
+                ? null : dto.generatedBookName().trim();
+        List<AdminBookRequestResponse> result = new ArrayList<>();
+        for (Long id : dto.ids()) {
+            var found = requestRepository.findById(id);
+            if (found.isEmpty()) {
+                continue;
+            }
+            BookRequest request = found.get();
+            if (request.getStatus() == RequestStatus.COMPLETED) {
+                result.add(toAdminResponse(request));
+                continue;
+            }
+            if (bookLink != null) {
+                request.setBookLink(bookLink);
+            }
+            if (generatedBookName != null) {
+                request.setGeneratedBookName(generatedBookName);
+            }
+            AdminBookRequestResponse completed =
+                    applyStatusChange(request, RequestStatus.COMPLETED);
+            if (bookLink != null) {
+                logEvent(request, "EDITED", "Book link set to \"" + bookLink + "\"");
+            }
+            if (generatedBookName != null) {
+                logEvent(request, "EDITED",
+                        "Generated book name set to \"" + generatedBookName + "\"");
+            }
+            result.add(completed);
+        }
+        return result;
     }
 
     /**

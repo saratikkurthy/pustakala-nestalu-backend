@@ -2,6 +2,7 @@ package com.sarat.bookrequest.service;
 
 import com.sarat.bookrequest.dto.AdminBookRequestResponse;
 import com.sarat.bookrequest.dto.AdminCreateBookRequestRequest;
+import com.sarat.bookrequest.dto.BatchCompleteRequest;
 import com.sarat.bookrequest.dto.BookFileResponse;
 import com.sarat.bookrequest.dto.BookRequestResponse;
 import com.sarat.bookrequest.dto.BulkUpdateRequest;
@@ -13,6 +14,7 @@ import com.sarat.bookrequest.exception.ConflictException;
 import com.sarat.bookrequest.dto.UpdateBookRequestRequest;
 import com.sarat.bookrequest.exception.BadRequestException;
 import com.sarat.bookrequest.exception.NotFoundException;
+import com.sarat.bookrequest.model.AppSetting;
 import com.sarat.bookrequest.model.AppUser;
 import com.sarat.bookrequest.model.BookFile;
 import com.sarat.bookrequest.model.BookRequest;
@@ -20,6 +22,7 @@ import com.sarat.bookrequest.model.RequestEvent;
 import com.sarat.bookrequest.model.RequestNote;
 import com.sarat.bookrequest.model.RequestStatus;
 import com.sarat.bookrequest.model.Role;
+import com.sarat.bookrequest.repository.AppSettingRepository;
 import com.sarat.bookrequest.repository.AppUserRepository;
 import com.sarat.bookrequest.repository.BookFileRepository;
 import com.sarat.bookrequest.repository.BookRequestRepository;
@@ -48,6 +51,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -75,6 +79,9 @@ class BookRequestServiceTest {
 
     @Mock
     private BookFileRepository fileRepository;
+
+    @Mock
+    private AppSettingRepository settingRepository;
 
     @InjectMocks
     private BookRequestService requestService;
@@ -1759,5 +1766,288 @@ class BookRequestServiceTest {
     void searchNotes_blankQuery_returnsEmpty() {
         assertEquals(List.of(), requestService.searchNotes("  "));
         assertEquals(List.of(), requestService.searchNotes(null));
+    }
+
+    // ---- v39: daily target, plan my day, batch complete ----
+
+    @Test
+    void dailyTarget_unset_returnsNull() {
+        when(settingRepository.findBySettingKey(BookRequestService.DAILY_TARGET_KEY))
+                .thenReturn(Optional.empty());
+
+        assertNull(requestService.getDailyTargetPages());
+    }
+
+    @Test
+    void dailyTarget_setAndGet_roundTrips() {
+        when(settingRepository.findBySettingKey(BookRequestService.DAILY_TARGET_KEY))
+                .thenReturn(Optional.empty(),
+                        Optional.of(new AppSetting(
+                                BookRequestService.DAILY_TARGET_KEY, "400")));
+
+        Integer set = requestService.setDailyTargetPages(400);
+
+        assertEquals(400, set);
+        ArgumentCaptor<AppSetting> captor = ArgumentCaptor.forClass(AppSetting.class);
+        verify(settingRepository).save(captor.capture());
+        assertEquals(BookRequestService.DAILY_TARGET_KEY, captor.getValue().getSettingKey());
+        assertEquals("400", captor.getValue().getSettingValue());
+        assertEquals(400, requestService.getDailyTargetPages());
+    }
+
+    @Test
+    void dailyTarget_zero_clears() {
+        Integer result = requestService.setDailyTargetPages(0);
+
+        assertNull(result);
+        verify(settingRepository).deleteBySettingKey(BookRequestService.DAILY_TARGET_KEY);
+    }
+
+    @Test
+    void dailyTarget_negative_rejected() {
+        assertThrows(BadRequestException.class,
+                () -> requestService.setDailyTargetPages(-5));
+    }
+
+    @Test
+    void parsePagesDelta_extractsDeltaOrNull() {
+        assertEquals(40, BookRequestService.parsePagesDelta("Pages delivered: 10 → 50"));
+        assertEquals(90, BookRequestService.parsePagesDelta(
+                "Bulk update — Pages delivered: 0 → 90"));
+        assertEquals(-50, BookRequestService.parsePagesDelta("Pages delivered: 200 → 150"));
+        assertNull(BookRequestService.parsePagesDelta("Details edited"));
+        assertNull(BookRequestService.parsePagesDelta("Pages delivered: 10 → "));
+        assertNull(BookRequestService.parsePagesDelta("Status: New → OCR"));
+        assertNull(BookRequestService.parsePagesDelta(null));
+    }
+
+    @Test
+    void pagesDeltaSum_sumsOnlyPagesUpdatedEvents() {
+        var e1 = new RequestEvent(1L, "Gitagovinda", "PAGES_UPDATED",
+                "Pages delivered: 0 → 120");
+        var e2 = new RequestEvent(1L, "Gitagovinda", "PAGES_UPDATED",
+                "Bulk update — Pages delivered: 120 → 200");
+        var e3 = new RequestEvent(2L, "Skanda Puranam", "PAGES_UPDATED",
+                "Pages delivered: 200 → 150"); // correction: −50
+        var other = new RequestEvent(2L, "Skanda Puranam", "STATUS_CHANGED",
+                "Pages delivered: 0 → 999"); // wrong type: ignored
+        var junk = new RequestEvent(2L, "Skanda Puranam", "PAGES_UPDATED",
+                "Pages delivered updated"); // unparseable: counts 0
+
+        int sum = BookRequestService.pagesDeltaSum(List.of(e1, e2, e3, other, junk));
+
+        assertEquals(150, sum); // 120 + 80 − 50
+        assertEquals(0, BookRequestService.pagesDeltaSum(List.of()));
+        assertEquals(0, BookRequestService.pagesDeltaSum(null));
+    }
+
+    @Test
+    void dashboard_pagesDeliveredToday_sumsTodayDeltas() {
+        BookRequest open = sampleRequest(600);
+        when(requestRepository.findAll()).thenReturn(List.of(open));
+        when(userRepository.findAllByOrderByCreatedAtAsc()).thenReturn(List.of(user));
+        when(requestRepository.findTop8ByDeletedFalseOrderByCreatedAtDesc())
+                .thenReturn(List.of());
+        when(settingRepository.findBySettingKey(BookRequestService.DAILY_TARGET_KEY))
+                .thenReturn(Optional.of(new AppSetting(
+                        BookRequestService.DAILY_TARGET_KEY, "200")));
+        var e1 = new RequestEvent(1L, "Gitagovinda", "PAGES_UPDATED",
+                "Pages delivered: 0 → 120");
+        var e2 = new RequestEvent(1L, "Gitagovinda", "PAGES_UPDATED",
+                "Bulk update — Pages delivered: 120 → 200");
+        var e3 = new RequestEvent(1L, "Gitagovinda", "PAGES_UPDATED",
+                "Pages delivered: 200 → 150");
+        when(eventRepository
+                .findByEventTypeAndCreatedAtGreaterThanEqualAndCreatedAtLessThan(
+                        eq("PAGES_UPDATED"), any(), any()))
+                .thenReturn(List.of(e1, e2, e3));
+
+        var d = requestService.dashboard();
+
+        assertEquals(200, d.dailyTargetPages());
+        assertEquals(150, d.pagesDeliveredToday()); // 120 + 80 − 50
+
+        // The queried window is the America/Chicago day: an event
+        // stamped "now" (server-local) falls inside it, yesterday's
+        // falls outside, whatever the server zone is.
+        ArgumentCaptor<LocalDateTime> fromCaptor =
+                ArgumentCaptor.forClass(LocalDateTime.class);
+        ArgumentCaptor<LocalDateTime> toCaptor =
+                ArgumentCaptor.forClass(LocalDateTime.class);
+        verify(eventRepository)
+                .findByEventTypeAndCreatedAtGreaterThanEqualAndCreatedAtLessThan(
+                        eq("PAGES_UPDATED"), fromCaptor.capture(), toCaptor.capture());
+        LocalDateTime from = fromCaptor.getValue();
+        LocalDateTime to = toCaptor.getValue();
+        LocalDateTime now = LocalDateTime.now();
+        assertEquals(from.plusDays(1), to);
+        assertFalse(now.isBefore(from));
+        assertTrue(now.isBefore(to));
+        assertTrue(now.minusDays(1).isBefore(from));
+    }
+
+    private BookRequest planBook(long id, int requested, int delivered,
+                                 LocalDateTime requestDate) {
+        BookRequest r = sampleRequest(requested);
+        ReflectionTestUtils.setField(r, "id", id);
+        r.setPagesDelivered(delivered);
+        r.setRequestDate(requestDate);
+        ReflectionTestUtils.setField(r, "updatedAt", LocalDateTime.now());
+        return r;
+    }
+
+    @Test
+    void planToday_orderAndAccumulation() {
+        LocalDateTime now = LocalDateTime.now();
+        BookRequest priority = planBook(1L, 100, 0, now.minusDays(1));
+        priority.setPriority(true);
+        BookRequest overdue = planBook(2L, 50, 0, now.minusDays(10));
+        overdue.setDueDate(now.minusDays(2));
+        BookRequest dueSoon = planBook(3L, 80, 0, now.minusDays(5));
+        dueSoon.setDueDate(now.plusDays(3));
+        BookRequest stale = planBook(4L, 40, 0, now.minusDays(30));
+        ReflectionTestUtils.setField(stale, "updatedAt", now.minusDays(20));
+        BookRequest plainOlder = planBook(5L, 60, 0, now.minusDays(2));
+        BookRequest plainNewer = planBook(6L, 500, 0, now.minusDays(1));
+        BookRequest merged = planBook(7L, 999, 0, now.minusDays(3));
+        merged.setPriority(true);
+        merged.setMergedIntoId(1L); // merged secondaries never enter the plan
+        when(requestRepository
+                .findByDeletedFalseAndStatusInOrderByPriorityDescRequestDateAscIdAsc(any()))
+                .thenReturn(List.of(plainNewer, stale, merged, dueSoon, overdue,
+                        plainOlder, priority));
+
+        var plan = requestService.planToday(200);
+
+        // priority(100) → overdue(50) → due soon(80) = 230 ≥ 200, stop.
+        assertEquals(200, plan.targetPages());
+        assertEquals(230, plan.plannedPages());
+        assertEquals(List.of(1L, 2L, 3L),
+                plan.requests().stream().map(AdminBookRequestResponse::id).toList());
+    }
+
+    @Test
+    void planToday_defaultsToDailyTarget() {
+        LocalDateTime now = LocalDateTime.now();
+        BookRequest a = planBook(1L, 100, 0, now.minusDays(2));
+        BookRequest b = planBook(2L, 100, 0, now.minusDays(1));
+        when(settingRepository.findBySettingKey(BookRequestService.DAILY_TARGET_KEY))
+                .thenReturn(Optional.of(new AppSetting(
+                        BookRequestService.DAILY_TARGET_KEY, "120")));
+        when(requestRepository
+                .findByDeletedFalseAndStatusInOrderByPriorityDescRequestDateAscIdAsc(any()))
+                .thenReturn(List.of(a, b));
+
+        var plan = requestService.planToday(null);
+
+        assertEquals(120, plan.targetPages());
+        assertEquals(200, plan.plannedPages()); // both books: 100 < 120, +100 crosses
+        assertEquals(2, plan.requests().size());
+    }
+
+    @Test
+    void planToday_defaultsToForecastPace() {
+        LocalDateTime now = LocalDateTime.now();
+        BookRequest done = sampleRequest(300);
+        done.setStatus(RequestStatus.COMPLETED);
+        done.setPagesDelivered(300);
+        done.setCompletedDate(now.minusDays(5));
+        BookRequest open = planBook(1L, 50, 0, now.minusDays(1));
+        when(settingRepository.findBySettingKey(BookRequestService.DAILY_TARGET_KEY))
+                .thenReturn(Optional.empty());
+        when(requestRepository.findAll()).thenReturn(List.of(done, open));
+        when(requestRepository
+                .findByDeletedFalseAndStatusInOrderByPriorityDescRequestDateAscIdAsc(any()))
+                .thenReturn(List.of(open));
+
+        var plan = requestService.planToday(null);
+
+        assertEquals(10, plan.targetPages()); // 300 pages / 30 days, rounded
+        assertEquals(50, plan.plannedPages());
+        assertEquals(1, plan.requests().size());
+    }
+
+    @Test
+    void planToday_fallback500() {
+        LocalDateTime now = LocalDateTime.now();
+        BookRequest open = planBook(1L, 50, 0, now.minusDays(1));
+        when(settingRepository.findBySettingKey(BookRequestService.DAILY_TARGET_KEY))
+                .thenReturn(Optional.empty());
+        when(requestRepository.findAll()).thenReturn(List.of(open));
+        when(requestRepository
+                .findByDeletedFalseAndStatusInOrderByPriorityDescRequestDateAscIdAsc(any()))
+                .thenReturn(List.of(open));
+
+        var plan = requestService.planToday(null);
+
+        assertEquals(500, plan.targetPages());
+        assertEquals(50, plan.plannedPages());
+    }
+
+    @Test
+    void batchComplete_completesWithLinkAndName() {
+        BookRequest a = sampleRequest(300);
+        ReflectionTestUtils.setField(a, "id", 1L);
+        a.setStatus(RequestStatus.IN_PROGRESS);
+        BookRequest b = sampleRequest(200);
+        ReflectionTestUtils.setField(b, "id", 2L);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(a));
+        when(requestRepository.findById(2L)).thenReturn(Optional.of(b));
+
+        var result = requestService.batchComplete(new BatchCompleteRequest(
+                List.of(1L, 2L), "https://example.com/final.pdf", "Final-Book"));
+
+        assertEquals(2, result.size());
+        for (BookRequest r : List.of(a, b)) {
+            assertEquals(RequestStatus.COMPLETED, r.getStatus());
+            assertNotNull(r.getCompletedDate());
+            assertEquals("https://example.com/final.pdf", r.getBookLink());
+            assertEquals("Final-Book", r.getGeneratedBookName());
+        }
+        assertEquals(300, a.getPagesDelivered()); // auto-filled on completion
+        assertEquals(200, b.getPagesDelivered());
+        assertEquals("COMPLETED", result.get(0).status());
+        assertEquals("https://example.com/final.pdf", result.get(0).bookLink());
+        verify(emailService).sendCompletionEmail(a);
+        verify(emailService).sendCompletionEmail(b);
+    }
+
+    @Test
+    void batchComplete_skipsAlreadyCompleted() {
+        BookRequest done = sampleRequest(300);
+        ReflectionTestUtils.setField(done, "id", 1L);
+        done.setStatus(RequestStatus.COMPLETED);
+        done.setBookLink("https://example.com/old.pdf");
+        done.setPagesDelivered(280);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(done));
+
+        var result = requestService.batchComplete(new BatchCompleteRequest(
+                List.of(1L), "https://example.com/new.pdf", "New-Name"));
+
+        assertEquals(1, result.size());
+        assertEquals("https://example.com/old.pdf", done.getBookLink()); // untouched
+        assertNull(done.getGeneratedBookName());
+        assertEquals(280, done.getPagesDelivered());
+        verify(emailService, never()).sendCompletionEmail(done);
+    }
+
+    @Test
+    void batchComplete_emptyIds_rejected() {
+        assertThrows(BadRequestException.class,
+                () -> requestService.batchComplete(
+                        new BatchCompleteRequest(List.of(), null, null)));
+        assertThrows(BadRequestException.class,
+                () -> requestService.batchComplete(
+                        new BatchCompleteRequest(null, null, null)));
+    }
+
+    @Test
+    void batchComplete_unknownIdSkipped() {
+        when(requestRepository.findById(99L)).thenReturn(Optional.empty());
+
+        var result = requestService.batchComplete(new BatchCompleteRequest(
+                List.of(99L), "https://example.com/final.pdf", null));
+
+        assertEquals(List.of(), result);
     }
 }

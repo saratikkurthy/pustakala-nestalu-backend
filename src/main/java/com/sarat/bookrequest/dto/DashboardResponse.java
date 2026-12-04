@@ -33,7 +33,9 @@ public record DashboardResponse(
         List<AdminBookRequestResponse> staleRequests,
         List<CategoryCount> categoryCounts,
         List<LanguageCount> languageCounts,
-        Forecast forecast
+        Forecast forecast,
+        Integer dailyTargetPages,
+        int pagesDeliveredToday
 ) {
     /** Pre-forecast constructor kept for older call sites and tests. */
     public DashboardResponse(
@@ -69,7 +71,47 @@ public record DashboardResponse(
                 completionPercent, pagesPercent, users, recentRequests, monthly,
                 monthlyPages, avgCompletionDays, pendingPages, oldestPending,
                 overdueCount, overdueRequests, dueThisWeek, updatedToday,
-                staleCount, staleRequests, categoryCounts, languageCounts, null);
+                staleCount, staleRequests, categoryCounts, languageCounts,
+                null, null, 0);
+    }
+
+    /** Pre-daily-target constructor kept for older call sites and tests. */
+    public DashboardResponse(
+            long totalRequests,
+            long notStarted,
+            long inProgress,
+            long ocr,
+            long completed,
+            long rejected,
+            long totalPagesRequested,
+            long totalPagesDelivered,
+            long totalUsers,
+            long activeUsers,
+            int completionPercent,
+            int pagesPercent,
+            List<UserSummary> users,
+            List<AdminBookRequestResponse> recentRequests,
+            List<MonthCount> monthly,
+            List<MonthPages> monthlyPages,
+            Double avgCompletionDays,
+            long pendingPages,
+            List<AdminBookRequestResponse> oldestPending,
+            long overdueCount,
+            List<AdminBookRequestResponse> overdueRequests,
+            List<AdminBookRequestResponse> dueThisWeek,
+            List<AdminBookRequestResponse> updatedToday,
+            long staleCount,
+            List<AdminBookRequestResponse> staleRequests,
+            List<CategoryCount> categoryCounts,
+            List<LanguageCount> languageCounts,
+            Forecast forecast) {
+        this(totalRequests, notStarted, inProgress, ocr, completed, rejected,
+                totalPagesRequested, totalPagesDelivered, totalUsers, activeUsers,
+                completionPercent, pagesPercent, users, recentRequests, monthly,
+                monthlyPages, avgCompletionDays, pendingPages, oldestPending,
+                overdueCount, overdueRequests, dueThisWeek, updatedToday,
+                staleCount, staleRequests, categoryCounts, languageCounts,
+                forecast, null, 0);
     }
 
     /**

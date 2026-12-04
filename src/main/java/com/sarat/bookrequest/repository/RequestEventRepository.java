@@ -4,6 +4,7 @@ import com.sarat.bookrequest.model.RequestEvent;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 
+import java.time.LocalDateTime;
 import java.util.List;
 
 public interface RequestEventRepository extends JpaRepository<RequestEvent, Long> {
@@ -14,4 +15,9 @@ public interface RequestEventRepository extends JpaRepository<RequestEvent, Long
 
     /** Global activity feed: newest events across all requests. */
     List<RequestEvent> findAllByOrderByCreatedAtDesc(Pageable pageable);
+
+    /** Events of one type in a time window [from, to) — used for the
+     *  daily pages-delivered total (PAGES_UPDATED events of today). */
+    List<RequestEvent> findByEventTypeAndCreatedAtGreaterThanEqualAndCreatedAtLessThan(
+            String eventType, LocalDateTime from, LocalDateTime to);
 }
