@@ -79,39 +79,115 @@ public class BookRequestService {
         };
     }
 
-    // ---- Response enrichment: note counts + progress sparkline points ----
+    // ---- Response enrichment: note counts + progress sparkline points
+    // ---- + queue positions (user view) + same-book grouping (admin view)
+
+    private static final List<RequestStatus> OPEN_STATUSES = List.of(
+            RequestStatus.NEW, RequestStatus.IN_PROGRESS, RequestStatus.OCR);
+
+    /** All open (not deleted, not completed/rejected) requests in queue
+     *  order: priority first, then oldest request date, then lowest id.
+     *  The query already orders this way; the in-memory sort keeps the
+     *  order explicit and testable. */
+    private List<BookRequest> openQueue() {
+        List<BookRequest> open = requestRepository
+                .findByDeletedFalseAndStatusInOrderByPriorityDescRequestDateAscIdAsc(OPEN_STATUSES);
+        if (open == null) {
+            return List.of();
+        }
+        List<BookRequest> sorted = new ArrayList<>(open);
+        sorted.sort(java.util.Comparator
+                .comparingInt((BookRequest r) -> r.isPriority() ? 0 : 1)
+                .thenComparing(BookRequest::getRequestDate,
+                        java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder()))
+                .thenComparing(BookRequest::getId,
+                        java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder())));
+        return sorted;
+    }
+
+    /** 1-based queue position per open request id (absent = not in queue). */
+    private Map<Long, Integer> queuePositions() {
+        List<BookRequest> open = openQueue();
+        Map<Long, Integer> positions = new HashMap<>();
+        for (int i = 0; i < open.size(); i++) {
+            positions.put(open.get(i).getId(), i + 1);
+        }
+        return positions;
+    }
+
+    /** Title normalization for same-book matching: trim, lowercase,
+     *  collapse internal whitespace. */
+    static String normalizeTitle(String title) {
+        if (title == null) {
+            return "";
+        }
+        return title.trim().toLowerCase().replaceAll("\\s+", " ");
+    }
+
+    /**
+     * For each open request id, the person names of the OTHER open
+     * requests with the same normalized title (empty when unique).
+     */
+    private Map<Long, List<String>> sameBookUsersByRequestId() {
+        List<BookRequest> open = openQueue();
+        Map<String, List<BookRequest>> byTitle = open.stream()
+                .collect(Collectors.groupingBy(r -> normalizeTitle(r.getBookTitle())));
+        Map<Long, List<String>> result = new HashMap<>();
+        for (BookRequest r : open) {
+            List<String> others = byTitle
+                    .getOrDefault(normalizeTitle(r.getBookTitle()), List.of()).stream()
+                    .filter(o -> !java.util.Objects.equals(o.getId(), r.getId()))
+                    .map(BookRequest::getPersonName)
+                    .toList();
+            result.put(r.getId(), others);
+        }
+        return result;
+    }
 
     private BookRequestResponse toResponse(BookRequest request) {
         return BookRequestResponse.from(request,
                 noteRepository.countByRequestId(request.getId()),
                 progressPoints(request,
-                        eventRepository.findByRequestIdOrderByCreatedAtDesc(request.getId())));
+                        eventRepository.findByRequestIdOrderByCreatedAtDesc(request.getId())),
+                queuePositions().get(request.getId()));
     }
 
     private AdminBookRequestResponse toAdminResponse(BookRequest request) {
+        List<String> sameBook = sameBookUsersByRequestId()
+                .getOrDefault(request.getId(), List.of());
         return AdminBookRequestResponse.from(request,
                 noteRepository.countByRequestId(request.getId()),
                 progressPoints(request,
-                        eventRepository.findByRequestIdOrderByCreatedAtDesc(request.getId())));
+                        eventRepository.findByRequestIdOrderByCreatedAtDesc(request.getId())),
+                sameBook.size(),
+                sameBook);
     }
 
     private List<BookRequestResponse> toResponses(List<BookRequest> requests) {
         Map<Long, List<RequestEvent>> events = eventsByRequest(requests);
         Map<Long, Long> counts = noteCounts(requests);
+        Map<Long, Integer> positions = queuePositions();
         return requests.stream()
                 .map(r -> BookRequestResponse.from(r,
                         counts.getOrDefault(r.getId(), 0L),
-                        progressPoints(r, events.getOrDefault(r.getId(), List.of()))))
+                        progressPoints(r, events.getOrDefault(r.getId(), List.of())),
+                        positions.get(r.getId())))
                 .toList();
     }
 
     private List<AdminBookRequestResponse> toAdminResponses(List<BookRequest> requests) {
         Map<Long, List<RequestEvent>> events = eventsByRequest(requests);
         Map<Long, Long> counts = noteCounts(requests);
+        Map<Long, List<String>> sameBook = sameBookUsersByRequestId();
         return requests.stream()
-                .map(r -> AdminBookRequestResponse.from(r,
-                        counts.getOrDefault(r.getId(), 0L),
-                        progressPoints(r, events.getOrDefault(r.getId(), List.of()))))
+                .map(r -> {
+                    List<String> others = sameBook.getOrDefault(r.getId(), List.of());
+                    return AdminBookRequestResponse.from(r,
+                            counts.getOrDefault(r.getId(), 0L),
+                            progressPoints(r, events.getOrDefault(r.getId(), List.of())),
+                            others.size(),
+                            others);
+                })
                 .toList();
     }
 

@@ -1076,4 +1076,90 @@ class BookRequestServiceTest {
                 eq("Ram Kumar cancelled their request for \"Gitagovinda\""),
                 eq(1L), eq("Gitagovinda"), eq("Ram Kumar"));
     }
+
+    private BookRequest queuedRequest(AppUser owner, long id, String title,
+                                      LocalDateTime requestDate, boolean priority,
+                                      RequestStatus status) {
+        BookRequest r = new BookRequest(owner, owner.getDisplayName(), owner.getEmail(),
+                title, 100, null, null);
+        ReflectionTestUtils.setField(r, "id", id);
+        r.setRequestDate(requestDate);
+        r.setPriority(priority);
+        r.setStatus(status);
+        return r;
+    }
+
+    @Test
+    void myRequests_queuePositions_priorityFirstThenOldest() {
+        AppUser other = new AppUser("sita", "Sita Devi", "sita@example.com", "hash", Role.USER);
+        ReflectionTestUtils.setField(other, "id", 8L);
+        LocalDateTime jan = LocalDateTime.of(2026, 1, 10, 9, 0);
+        BookRequest mineOld = queuedRequest(user, 1L, "Old Book", jan, false, RequestStatus.NEW);
+        BookRequest otherPriority = queuedRequest(other, 2L, "Priority Book",
+                jan.plusDays(20), true, RequestStatus.IN_PROGRESS);
+        BookRequest mineNew = queuedRequest(user, 3L, "New Book",
+                jan.plusDays(30), false, RequestStatus.OCR);
+        // Repository hands them back unordered; the service sorts the queue.
+        when(requestRepository.findByDeletedFalseAndStatusInOrderByPriorityDescRequestDateAscIdAsc(any()))
+                .thenReturn(List.of(mineNew, mineOld, otherPriority));
+        when(requestRepository.findByUserIdAndDeletedFalseOrderByCreatedAtDesc(eq(user.getId())))
+                .thenReturn(List.of(mineNew, mineOld));
+
+        List<BookRequestResponse> result = requestService.myRequests(user);
+
+        assertEquals(3, result.get(0).queuePosition()); // mineNew: newest, no priority
+        assertEquals(2, result.get(1).queuePosition()); // mineOld: behind the priority book
+    }
+
+    @Test
+    void myRequests_queuePosition_nullForCompleted() {
+        BookRequest done = queuedRequest(user, 5L, "Done Book",
+                LocalDateTime.of(2026, 1, 1, 9, 0), false, RequestStatus.COMPLETED);
+        when(requestRepository.findByDeletedFalseAndStatusInOrderByPriorityDescRequestDateAscIdAsc(any()))
+                .thenReturn(List.of());
+        when(requestRepository.findByUserIdAndDeletedFalseOrderByCreatedAtDesc(eq(user.getId())))
+                .thenReturn(List.of(done));
+
+        List<BookRequestResponse> result = requestService.myRequests(user);
+
+        assertNull(result.get(0).queuePosition());
+    }
+
+    @Test
+    void allRequests_sameBook_groupsCaseAndSpaceInsensitiveExcludesCompleted() {
+        AppUser other = new AppUser("sita", "Sita Devi", "sita@example.com", "hash", Role.USER);
+        ReflectionTestUtils.setField(other, "id", 8L);
+        LocalDateTime jan = LocalDateTime.of(2026, 1, 10, 9, 0);
+        BookRequest a = queuedRequest(user, 1L, "Gitagovinda", jan, false, RequestStatus.NEW);
+        BookRequest b = queuedRequest(other, 2L, "  gitagovinda ", jan.plusDays(1), false, RequestStatus.OCR);
+        BookRequest c = queuedRequest(user, 3L, "Bhagavata  Purana", jan.plusDays(2), false, RequestStatus.NEW);
+        BookRequest d = queuedRequest(other, 4L, "bhagavata purana", jan.plusDays(3), false, RequestStatus.IN_PROGRESS);
+        BookRequest unique = queuedRequest(other, 6L, "Devi Bhagavatam", jan.plusDays(4), false, RequestStatus.NEW);
+        BookRequest done = queuedRequest(user, 5L, "Gitagovinda", jan.minusDays(5), false, RequestStatus.COMPLETED);
+        when(requestRepository.findAllByDeletedFalseOrderByPriorityDescRequestDateAscCreatedAtAsc())
+                .thenReturn(List.of(a, b, c, d, unique, done));
+        // The open-queue query only returns open requests (completed excluded).
+        when(requestRepository.findByDeletedFalseAndStatusInOrderByPriorityDescRequestDateAscIdAsc(any()))
+                .thenReturn(List.of(a, b, c, d, unique));
+
+        List<AdminBookRequestResponse> result = requestService.allRequests();
+
+        assertEquals(1, result.get(0).sameBookCount());
+        assertEquals(List.of("Sita Devi"), result.get(0).sameBookUsers());
+        assertEquals(1, result.get(1).sameBookCount());
+        assertEquals(List.of("Ram Kumar"), result.get(1).sameBookUsers());
+        assertEquals(1, result.get(2).sameBookCount()); // double space collapses
+        assertEquals(1, result.get(3).sameBookCount());
+        assertEquals(0, result.get(4).sameBookCount()); // unique title
+        assertTrue(result.get(4).sameBookUsers().isEmpty());
+        assertEquals(0, result.get(5).sameBookCount()); // completed: excluded both sides
+        assertTrue(result.get(5).sameBookUsers().isEmpty());
+    }
+
+    @Test
+    void normalizeTitle_trimsLowersAndCollapsesWhitespace() {
+        assertEquals("bhagavata purana", BookRequestService.normalizeTitle("  Bhagavata   Purana "));
+        assertEquals("", BookRequestService.normalizeTitle(null));
+        assertEquals("", BookRequestService.normalizeTitle("   "));
+    }
 }

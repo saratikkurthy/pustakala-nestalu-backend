@@ -26,7 +26,8 @@ public record BookRequestResponse(
         String category,
         LocalDateTime estimatedCompletionDate,
         long noteCount,
-        List<ProgressPoint> progressPoints
+        List<ProgressPoint> progressPoints,
+        Integer queuePosition
 ) {
     public static BookRequestResponse from(BookRequest request) {
         return from(request, 0, List.of());
@@ -34,6 +35,12 @@ public record BookRequestResponse(
 
     public static BookRequestResponse from(BookRequest request, long noteCount,
                                            List<ProgressPoint> progressPoints) {
+        return from(request, noteCount, progressPoints, null);
+    }
+
+    public static BookRequestResponse from(BookRequest request, long noteCount,
+                                           List<ProgressPoint> progressPoints,
+                                           Integer queuePosition) {
         return new BookRequestResponse(
                 request.getId(),
                 request.getPersonName(),
@@ -54,7 +61,8 @@ public record BookRequestResponse(
                 request.getCategory(),
                 EtaCalculator.estimate(request),
                 noteCount,
-                progressPoints == null ? List.of() : progressPoints
+                progressPoints == null ? List.of() : progressPoints,
+                queuePosition
         );
     }
 }

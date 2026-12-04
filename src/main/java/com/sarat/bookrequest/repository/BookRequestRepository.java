@@ -4,6 +4,7 @@ import com.sarat.bookrequest.model.BookRequest;
 import com.sarat.bookrequest.model.RequestStatus;
 import org.springframework.data.jpa.repository.JpaRepository;
 
+import java.util.Collection;
 import java.util.List;
 
 public interface BookRequestRepository extends JpaRepository<BookRequest, Long> {
@@ -27,6 +28,12 @@ public interface BookRequestRepository extends JpaRepository<BookRequest, Long> 
     List<BookRequest> findAllByOrderByPriorityDescRequestDateAscCreatedAtAsc();
 
     List<BookRequest> findAllByDeletedFalseOrderByPriorityDescRequestDateAscCreatedAtAsc();
+
+    /** Open queue in work order: priority first, then oldest request
+     *  date, then lowest id. Used for queue positions and same-book
+     *  grouping. */
+    List<BookRequest> findByDeletedFalseAndStatusInOrderByPriorityDescRequestDateAscIdAsc(
+            Collection<RequestStatus> statuses);
 
     /** Duplicate check: same user + same title (case-insensitive). */
     List<BookRequest> findByUserIdAndBookTitleIgnoreCase(Long userId, String bookTitle);

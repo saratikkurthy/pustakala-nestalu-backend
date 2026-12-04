@@ -30,7 +30,9 @@ public record AdminBookRequestResponse(
         String category,
         LocalDateTime estimatedCompletionDate,
         long noteCount,
-        List<ProgressPoint> progressPoints
+        List<ProgressPoint> progressPoints,
+        int sameBookCount,
+        List<String> sameBookUsers
 ) {
     public static AdminBookRequestResponse from(BookRequest request) {
         return from(request, 0, List.of());
@@ -38,6 +40,13 @@ public record AdminBookRequestResponse(
 
     public static AdminBookRequestResponse from(BookRequest request, long noteCount,
                                                 List<ProgressPoint> progressPoints) {
+        return from(request, noteCount, progressPoints, 0, List.of());
+    }
+
+    public static AdminBookRequestResponse from(BookRequest request, long noteCount,
+                                                List<ProgressPoint> progressPoints,
+                                                int sameBookCount,
+                                                List<String> sameBookUsers) {
         return new AdminBookRequestResponse(
                 request.getId(),
                 request.getUser().getId(),
@@ -62,7 +71,9 @@ public record AdminBookRequestResponse(
                 request.getCategory(),
                 EtaCalculator.estimate(request),
                 noteCount,
-                progressPoints == null ? List.of() : progressPoints
+                progressPoints == null ? List.of() : progressPoints,
+                sameBookCount,
+                sameBookUsers == null ? List.of() : sameBookUsers
         );
     }
 }
