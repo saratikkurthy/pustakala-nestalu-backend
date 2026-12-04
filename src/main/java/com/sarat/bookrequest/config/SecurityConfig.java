@@ -42,7 +42,9 @@ public class SecurityConfig {
                         session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers("/api/auth/login", "/api/auth/forgot-password",
-                                "/api/auth/reset-password", "/api/health").permitAll()
+                                "/api/auth/reset-password", "/api/health",
+                                "/swagger-ui.html", "/swagger-ui/**",
+                                "/v3/api-docs/**").permitAll()
                         // ADMIN-only areas first (rule order matters):
                         // user management, deletes, CSV import,
                         // announcements and the test-email button.
