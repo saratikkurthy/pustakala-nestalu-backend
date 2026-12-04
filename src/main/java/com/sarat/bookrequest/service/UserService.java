@@ -2,6 +2,8 @@ package com.sarat.bookrequest.service;
 
 import com.sarat.bookrequest.dto.CreateUserRequest;
 import com.sarat.bookrequest.dto.ImportResultResponse;
+import com.sarat.bookrequest.dto.ProfileResponse;
+import com.sarat.bookrequest.dto.UpdateProfileRequest;
 import com.sarat.bookrequest.dto.UpdateUserRequest;
 import com.sarat.bookrequest.dto.UserResponse;
 import com.sarat.bookrequest.exception.BadRequestException;
@@ -170,9 +172,34 @@ public class UserService {
         return UserResponse.from(userRepository.save(user));
     }
 
+    /** The caller's own profile (any role). */
+    @Transactional(readOnly = true)
+    public ProfileResponse getProfile(AppUser user) {
+        return ProfileResponse.from(user);
+    }
+
+    /**
+     * The caller edits their own display name and email. Same
+     * validation style as the admin user edit: a blank email clears
+     * it, a present value must look like an email address.
+     */
     @Transactional
-    public UserResponse setEnabled(Long id, boolean enabled) {
-        AppUser user = getUser(id);
+    public ProfileResponse updateProfile(AppUser user, UpdateProfileRequest request) {
+        if (request.displayName() == null || request.displayName().isBlank()) {
+            throw new BadRequestException("displayName is required.");
+        }
+        String email = request.email() == null || request.email().isBlank()
+                ? null : request.email().trim();
+        if (email != null && !email.contains("@")) {
+            throw new BadRequestException("email '" + email + "' is not valid.");
+        }
+        user.setDisplayName(request.displayName().trim());
+        user.setEmail(email);
+        return ProfileResponse.from(userRepository.save(user));
+    }
+
+    @Transactional
+    public UserResponse setEnabled(Long id, boolean enabled) {        AppUser user = getUser(id);
         if (!enabled && user.getRole() == Role.ADMIN) {
             throw new BadRequestException("Admin accounts cannot be disabled.");
         }

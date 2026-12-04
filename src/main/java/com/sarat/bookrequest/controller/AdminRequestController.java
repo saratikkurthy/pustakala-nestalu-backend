@@ -8,6 +8,7 @@ import com.sarat.bookrequest.dto.CompletedDateRequest;
 import com.sarat.bookrequest.dto.CreateNoteRequest;
 import com.sarat.bookrequest.dto.GeneratedBookNameRequest;
 import com.sarat.bookrequest.dto.ImportResultResponse;
+import com.sarat.bookrequest.dto.MergeRequestsRequest;
 import com.sarat.bookrequest.dto.NoteResponse;
 import com.sarat.bookrequest.dto.PagesDeliveredRequest;
 import com.sarat.bookrequest.dto.PriorityRequest;
@@ -117,6 +118,16 @@ public class AdminRequestController {
     public ResponseEntity<List<AdminBookRequestResponse>> bulkUpdate(
             @Valid @RequestBody BulkUpdateRequest request) {
         return ResponseEntity.ok(requestService.bulkUpdate(request));
+    }
+
+    /**
+     * Merge duplicate open requests for the same book into one primary.
+     * Secondaries complete automatically when the primary completes.
+     */
+    @PostMapping("/merge")
+    public ResponseEntity<List<AdminBookRequestResponse>> mergeRequests(
+            @Valid @RequestBody MergeRequestsRequest request) {
+        return ResponseEntity.ok(requestService.mergeRequests(request));
     }
 
     /** Delete a request (e.g. a duplicate entry) — soft delete to recycle bin. */

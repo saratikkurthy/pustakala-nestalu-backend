@@ -42,4 +42,7 @@ public interface BookRequestRepository extends JpaRepository<BookRequest, Long> 
     List<BookRequest> findByUserIdOrderByCreatedAtDesc(Long userId);
 
     List<BookRequest> findByUserIdAndDeletedFalseOrderByCreatedAtDesc(Long userId);
+
+    /** Requests merged into the given primary request. */
+    List<BookRequest> findByMergedIntoId(Long mergedIntoId);
 }

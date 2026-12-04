@@ -56,7 +56,7 @@ public class SecurityConfig {
                                 "/api/admin/announcements/**").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.POST, "/api/admin/dashboard/test-email")
                                 .hasRole("ADMIN")
-                        .requestMatchers("/api/admin/backup")
+                        .requestMatchers("/api/admin/backup", "/api/admin/backup/**")
                                 .hasRole("ADMIN")
                         // Everything else under /api/admin/** (requests
                         // read/update/status/pages/notes/priority/bulk,

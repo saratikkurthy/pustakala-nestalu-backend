@@ -98,6 +98,7 @@ public class WeeklyReportService {
                 .sorted(Comparator.comparing(BookRequest::getDueDate))
                 .toList();
         long pendingPages = open.stream()
+                .filter(r -> r.getMergedIntoId() == null)
                 .mapToLong(r -> Math.max(0,
                         (r.getPagesRequested() == null ? 0 : r.getPagesRequested())
                                 - r.getPagesDelivered()))

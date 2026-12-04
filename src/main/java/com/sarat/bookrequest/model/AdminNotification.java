@@ -76,20 +76,40 @@ public class AdminNotification {
         return type;
     }
 
+    public void setType(String type) {
+        this.type = type;
+    }
+
     public String getMessage() {
         return message;
+    }
+
+    public void setMessage(String message) {
+        this.message = message;
     }
 
     public Long getRequestId() {
         return requestId;
     }
 
+    public void setRequestId(Long requestId) {
+        this.requestId = requestId;
+    }
+
     public String getBookTitle() {
         return bookTitle;
     }
 
+    public void setBookTitle(String bookTitle) {
+        this.bookTitle = bookTitle;
+    }
+
     public String getActorName() {
         return actorName;
+    }
+
+    public void setActorName(String actorName) {
+        this.actorName = actorName;
     }
 
     public LocalDateTime getCreatedAt() {

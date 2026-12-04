@@ -34,7 +34,8 @@ public record AdminBookRequestResponse(
         int sameBookCount,
         List<String> sameBookUsers,
         String language,
-        String generatedBookName
+        String generatedBookName,
+        Long mergedIntoId
 ) {
     public static AdminBookRequestResponse from(BookRequest request) {
         return from(request, 0, List.of());
@@ -77,7 +78,8 @@ public record AdminBookRequestResponse(
                 sameBookCount,
                 sameBookUsers == null ? List.of() : sameBookUsers,
                 request.getLanguage(),
-                request.getGeneratedBookName()
+                request.getGeneratedBookName(),
+                request.getMergedIntoId()
         );
     }
 }

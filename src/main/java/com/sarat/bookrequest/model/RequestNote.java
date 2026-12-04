@@ -72,16 +72,32 @@ public class RequestNote {
         return requestId;
     }
 
+    public void setRequestId(Long requestId) {
+        this.requestId = requestId;
+    }
+
     public String getAuthor() {
         return author;
+    }
+
+    public void setAuthor(String author) {
+        this.author = author;
     }
 
     public String getAuthorName() {
         return authorName;
     }
 
+    public void setAuthorName(String authorName) {
+        this.authorName = authorName;
+    }
+
     public String getText() {
         return text;
+    }
+
+    public void setText(String text) {
+        this.text = text;
     }
 
     public LocalDateTime getCreatedAt() {

@@ -79,6 +79,11 @@ public class BookRequest {
     @Column(length = 255)
     private String generatedBookName;
 
+    // When this request was merged into another request for the same
+    // book, the id of that primary request. Merged secondaries leave
+    // the work queue and complete automatically with the primary.
+    private Long mergedIntoId;
+
     @Column(nullable = false, columnDefinition = "boolean not null default false")
     private boolean deleted;
 
@@ -257,6 +262,14 @@ public class BookRequest {
 
     public void setGeneratedBookName(String generatedBookName) {
         this.generatedBookName = generatedBookName;
+    }
+
+    public Long getMergedIntoId() {
+        return mergedIntoId;
+    }
+
+    public void setMergedIntoId(Long mergedIntoId) {
+        this.mergedIntoId = mergedIntoId;
     }
 
     public boolean isDeleted() {

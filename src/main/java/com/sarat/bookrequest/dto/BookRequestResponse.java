@@ -29,7 +29,8 @@ public record BookRequestResponse(
         List<ProgressPoint> progressPoints,
         Integer queuePosition,
         String language,
-        String generatedBookName
+        String generatedBookName,
+        Long mergedIntoId
 ) {
     public static BookRequestResponse from(BookRequest request) {
         return from(request, 0, List.of());
@@ -66,7 +67,8 @@ public record BookRequestResponse(
                 progressPoints == null ? List.of() : progressPoints,
                 queuePosition,
                 request.getLanguage(),
-                request.getGeneratedBookName()
+                request.getGeneratedBookName(),
+                request.getMergedIntoId()
         );
     }
 }

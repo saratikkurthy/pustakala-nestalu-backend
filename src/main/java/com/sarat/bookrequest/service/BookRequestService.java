@@ -8,6 +8,7 @@ import com.sarat.bookrequest.dto.BulkUpdateRequest;
 import com.sarat.bookrequest.dto.CreateBookRequestRequest;
 import com.sarat.bookrequest.dto.DashboardResponse;
 import com.sarat.bookrequest.dto.ImportResultResponse;
+import com.sarat.bookrequest.dto.MergeRequestsRequest;
 import com.sarat.bookrequest.dto.NoteResponse;
 import com.sarat.bookrequest.dto.ProgressPoint;
 import com.sarat.bookrequest.dto.RequestEventResponse;
@@ -89,8 +90,10 @@ public class BookRequestService {
 
     /** All open (not deleted, not completed/rejected) requests in queue
      *  order: priority first, then oldest request date, then lowest id.
-     *  The query already orders this way; the in-memory sort keeps the
-     *  order explicit and testable. */
+     *  Merged secondaries are excluded — they complete with their
+     *  primary instead of taking a queue slot of their own. The query
+     *  already orders this way; the in-memory sort keeps the order
+     *  explicit and testable. */
     private List<BookRequest> openQueue() {
         List<BookRequest> open = requestRepository
                 .findByDeletedFalseAndStatusInOrderByPriorityDescRequestDateAscIdAsc(OPEN_STATUSES);
@@ -98,6 +101,7 @@ public class BookRequestService {
             return List.of();
         }
         List<BookRequest> sorted = new ArrayList<>(open);
+        sorted.removeIf(r -> r.getMergedIntoId() != null);
         sorted.sort(java.util.Comparator
                 .comparingInt((BookRequest r) -> r.isPriority() ? 0 : 1)
                 .thenComparing(BookRequest::getRequestDate,
@@ -486,10 +490,13 @@ public class BookRequestService {
                 .stream().boxed().findFirst().orElse(null);
 
         // Pages still to deliver on open (not completed/rejected) requests.
+        // Merged secondaries don't count — their pages arrive with the
+        // primary's book, so counting them would double-count the work.
         long pendingPages = all.stream()
                 .filter(r -> r.getStatus() == RequestStatus.NEW
                         || r.getStatus() == RequestStatus.IN_PROGRESS
                         || r.getStatus() == RequestStatus.OCR)
+                .filter(r -> r.getMergedIntoId() == null)
                 .mapToLong(r -> Math.max(0,
                         (r.getPagesRequested() == null ? 0 : r.getPagesRequested())
                                 - r.getPagesDelivered()))
@@ -579,6 +586,23 @@ public class BookRequestService {
         List<AdminBookRequestResponse> recent = toAdminResponses(requestRepository
                 .findTop8ByDeletedFalseOrderByCreatedAtDesc());
 
+        // Queue completion forecast: delivery pace over the last 30 days
+        // (pages of books COMPLETED in that window / 30) vs pending pages.
+        LocalDateTime thirtyDaysAgo = now.minusDays(30);
+        long recentDelivered = all.stream()
+                .filter(r -> r.getStatus() == RequestStatus.COMPLETED
+                        && r.getCompletedDate() != null
+                        && !r.getCompletedDate().isBefore(thirtyDaysAgo)
+                        && !r.getCompletedDate().isAfter(now))
+                .mapToLong(BookRequest::getPagesDelivered)
+                .sum();
+        double pagesPerDay = Math.round(recentDelivered / 30.0 * 10.0) / 10.0;
+        LocalDate estimatedClearDate = pagesPerDay > 0
+                ? now.toLocalDate().plusDays((long) Math.ceil(pendingPages / pagesPerDay))
+                : null;
+        DashboardResponse.Forecast forecast = new DashboardResponse.Forecast(
+                pagesPerDay, pendingPages, estimatedClearDate);
+
         return new DashboardResponse(
                 total,
                 countStatus(all, RequestStatus.NEW),
@@ -606,7 +630,8 @@ public class BookRequestService {
                 stale.size(),
                 staleRequests,
                 categoryCounts,
-                languageCounts);
+                languageCounts,
+                forecast);
     }
 
     private long countStatus(List<BookRequest> requests, RequestStatus status) {
@@ -710,6 +735,7 @@ public class BookRequestService {
         }
         if (!wasCompleted && status == RequestStatus.COMPLETED) {
             emailService.sendCompletionEmail(saved);
+            propagateCompletionToMerged(saved);
         }
         return toAdminResponse(saved);
     }
@@ -742,8 +768,113 @@ public class BookRequestService {
         }
         if (!wasCompleted && newStatus == RequestStatus.COMPLETED) {
             emailService.sendCompletionEmail(saved);
+            propagateCompletionToMerged(saved);
         }
         return toAdminResponse(saved);
+    }
+
+    /**
+     * Merge duplicate open requests for the same book into one primary.
+     * Secondaries keep their own requester/email but leave the work
+     * queue; when the primary is completed they complete automatically
+     * with the same book link (see propagateCompletionToMerged).
+     * Returns the primary followed by the merged secondaries.
+     */
+    @Transactional
+    public List<AdminBookRequestResponse> mergeRequests(MergeRequestsRequest dto) {
+        if (dto.primaryId() == null || dto.mergedIds() == null || dto.mergedIds().isEmpty()) {
+            throw new BadRequestException("primaryId and at least one mergedId are required.");
+        }
+        BookRequest primary = getRequest(dto.primaryId());
+        if (primary.isDeleted()) {
+            throw new BadRequestException("A deleted request cannot be the merge primary.");
+        }
+        if (primary.getMergedIntoId() != null) {
+            throw new BadRequestException(
+                    "The primary request is itself merged into another request.");
+        }
+        if (!OPEN_STATUSES.contains(primary.getStatus())) {
+            throw new BadRequestException(
+                    "Only open requests (New, In Progress, OCR) can be merged.");
+        }
+        String primaryTitle = normalizeTitle(primary.getBookTitle());
+        List<BookRequest> secondaries = new ArrayList<>();
+        java.util.Set<Long> seen = new java.util.HashSet<>();
+        for (Long mergedId : dto.mergedIds()) {
+            if (mergedId == null || mergedId.equals(dto.primaryId()) || !seen.add(mergedId)) {
+                continue;
+            }
+            BookRequest secondary = getRequest(mergedId);
+            if (secondary.isDeleted()) {
+                throw new BadRequestException(
+                        "Request " + mergedId + " is deleted and cannot be merged.");
+            }
+            if (!OPEN_STATUSES.contains(secondary.getStatus())) {
+                throw new BadRequestException(
+                        "Only open requests (New, In Progress, OCR) can be merged.");
+            }
+            if (!normalizeTitle(secondary.getBookTitle()).equals(primaryTitle)) {
+                throw new BadRequestException(
+                        "\"" + secondary.getBookTitle() + "\" does not match the primary book \""
+                                + primary.getBookTitle() + "\". Only requests for the same book "
+                                + "can be merged.");
+            }
+            if (secondary.getMergedIntoId() != null
+                    && !secondary.getMergedIntoId().equals(dto.primaryId())) {
+                throw new BadRequestException(
+                        "\"" + secondary.getBookTitle() + "\" is already merged into another request.");
+            }
+            secondaries.add(secondary);
+        }
+        if (secondaries.isEmpty()) {
+            throw new BadRequestException("No requests to merge into the primary.");
+        }
+        List<AdminBookRequestResponse> result = new ArrayList<>();
+        result.add(toAdminResponse(primary));
+        for (BookRequest secondary : secondaries) {
+            if (!dto.primaryId().equals(secondary.getMergedIntoId())) {
+                secondary.setMergedIntoId(dto.primaryId());
+                BookRequest saved = requestRepository.save(secondary);
+                logEvent(saved, "EDITED",
+                        "Merged into \"" + primary.getBookTitle() + "\"");
+                result.add(toAdminResponse(saved));
+            } else {
+                result.add(toAdminResponse(secondary));
+            }
+        }
+        return result;
+    }
+
+    /**
+     * When a primary request is completed, complete every request that
+     * was merged into it: same book link and generated book name, the
+     * secondary's own requested pages (or the primary's delivered count
+     * when the secondary never stated a page count), a history event
+     * and the usual completion email to its requester.
+     */
+    private void propagateCompletionToMerged(BookRequest primary) {
+        List<BookRequest> secondaries = requestRepository.findByMergedIntoId(primary.getId());
+        if (secondaries == null) {
+            return;
+        }
+        for (BookRequest secondary : secondaries) {
+            if (secondary.isDeleted() || secondary.getStatus() == RequestStatus.COMPLETED) {
+                continue;
+            }
+            RequestStatus oldStatus = secondary.getStatus();
+            secondary.setStatus(RequestStatus.COMPLETED);
+            secondary.setCompletedDate(LocalDateTime.now());
+            secondary.setBookLink(primary.getBookLink());
+            secondary.setGeneratedBookName(primary.getGeneratedBookName());
+            secondary.setPagesDelivered(secondary.getPagesRequested() != null
+                    ? secondary.getPagesRequested()
+                    : primary.getPagesDelivered());
+            BookRequest saved = requestRepository.save(secondary);
+            logEvent(saved, "STATUS_CHANGED",
+                    "Status: " + label(oldStatus) + " → Completed (merged into \""
+                            + primary.getBookTitle() + "\")");
+            emailService.sendCompletionEmail(saved);
+        }
     }
 
     @Transactional
@@ -1050,6 +1181,7 @@ public class BookRequestService {
             }
             if (!wasCompleted && saved.getStatus() == RequestStatus.COMPLETED) {
                 emailService.sendCompletionEmail(saved);
+                propagateCompletionToMerged(saved);
             }
             updated.add(toAdminResponse(saved));
         }

@@ -1,6 +1,8 @@
 package com.sarat.bookrequest.service;
 
 import com.sarat.bookrequest.dto.CreateUserRequest;
+import com.sarat.bookrequest.dto.ProfileResponse;
+import com.sarat.bookrequest.dto.UpdateProfileRequest;
 import com.sarat.bookrequest.dto.UpdateUserRequest;
 import com.sarat.bookrequest.dto.UserResponse;
 import com.sarat.bookrequest.exception.BadRequestException;
@@ -261,5 +263,61 @@ class UserServiceTest {
 
         assertThrows(NotFoundException.class, () -> userService.updateUser(99L,
                 new UpdateUserRequest("Nobody", null, null)));
+    }
+
+    @Test
+    void getProfile_returnsOwnDetails() {
+        AppUser user = new AppUser("ram", "Ram Kumar", "ram@example.com", "hash", Role.USER);
+
+        ProfileResponse profile = userService.getProfile(user);
+
+        assertEquals("ram", profile.loginId());
+        assertEquals("Ram Kumar", profile.displayName());
+        assertEquals("ram@example.com", profile.email());
+        assertEquals("USER", profile.role());
+    }
+
+    @Test
+    void updateProfile_updatesNameAndEmail() {
+        stubEncoder();
+        AppUser user = new AppUser("ram", "Ram Kumar", "ram@example.com", "hash", Role.USER);
+
+        ProfileResponse profile = userService.updateProfile(user,
+                new UpdateProfileRequest("  R. Kumar  ", "  new@example.com  "));
+
+        assertEquals("R. Kumar", profile.displayName());
+        assertEquals("new@example.com", profile.email());
+        assertEquals("R. Kumar", user.getDisplayName());
+        assertEquals("new@example.com", user.getEmail());
+    }
+
+    @Test
+    void updateProfile_blankEmail_clearsIt() {
+        stubEncoder();
+        AppUser user = new AppUser("ram", "Ram Kumar", "ram@example.com", "hash", Role.USER);
+
+        ProfileResponse profile = userService.updateProfile(user,
+                new UpdateProfileRequest("Ram Kumar", "  "));
+
+        assertNull(profile.email());
+        assertNull(user.getEmail());
+    }
+
+    @Test
+    void updateProfile_invalidEmail_rejected() {
+        AppUser user = new AppUser("ram", "Ram Kumar", "ram@example.com", "hash", Role.USER);
+
+        assertThrows(BadRequestException.class, () -> userService.updateProfile(user,
+                new UpdateProfileRequest("Ram Kumar", "not-an-email")));
+        assertEquals("ram@example.com", user.getEmail());
+    }
+
+    @Test
+    void updateProfile_blankName_rejected() {
+        AppUser user = new AppUser("ram", "Ram Kumar", "ram@example.com", "hash", Role.USER);
+
+        assertThrows(BadRequestException.class, () -> userService.updateProfile(user,
+                new UpdateProfileRequest("   ", "ram@example.com")));
+        assertEquals("Ram Kumar", user.getDisplayName());
     }
 }

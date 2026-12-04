@@ -5,6 +5,7 @@ import com.sarat.bookrequest.dto.AdminCreateBookRequestRequest;
 import com.sarat.bookrequest.dto.BookRequestResponse;
 import com.sarat.bookrequest.dto.BulkUpdateRequest;
 import com.sarat.bookrequest.dto.CreateBookRequestRequest;
+import com.sarat.bookrequest.dto.MergeRequestsRequest;
 import com.sarat.bookrequest.dto.ProgressPoint;
 import com.sarat.bookrequest.exception.ConflictException;
 import com.sarat.bookrequest.dto.UpdateBookRequestRequest;
@@ -27,6 +28,7 @@ import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -1351,5 +1353,107 @@ class BookRequestServiceTest {
 
         assertEquals(1, feed.size());
         assertEquals("Old Title", feed.get(0).bookTitle());
+    }
+
+    @Test
+    void mergeRequests_setsMergedIntoIdOnSecondaries() {
+        BookRequest primary = sampleRequest(300);
+        ReflectionTestUtils.setField(primary, "id", 1L);
+        BookRequest secondary = sampleRequest(300);
+        ReflectionTestUtils.setField(secondary, "id", 2L);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(primary));
+        when(requestRepository.findById(2L)).thenReturn(Optional.of(secondary));
+
+        var result = requestService.mergeRequests(new MergeRequestsRequest(1L, List.of(2L)));
+
+        assertEquals(1L, secondary.getMergedIntoId());
+        assertEquals(2, result.size());
+        assertEquals(1L, result.get(1).mergedIntoId());
+        verify(eventRepository).save(any());
+    }
+
+    @Test
+    void mergeRequests_mismatchedTitles_rejected() {
+        BookRequest primary = sampleRequest(300);
+        ReflectionTestUtils.setField(primary, "id", 1L);
+        BookRequest other = new BookRequest(user, "Ram Kumar", "ram@example.com",
+                "Skanda Puranam", 100, null, null);
+        ReflectionTestUtils.setField(other, "id", 2L);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(primary));
+        when(requestRepository.findById(2L)).thenReturn(Optional.of(other));
+
+        assertThrows(BadRequestException.class,
+                () -> requestService.mergeRequests(new MergeRequestsRequest(1L, List.of(2L))));
+        assertNull(other.getMergedIntoId());
+    }
+
+    @Test
+    void mergeRequests_completedPrimary_rejected() {
+        BookRequest primary = sampleRequest(300);
+        ReflectionTestUtils.setField(primary, "id", 1L);
+        primary.setStatus(RequestStatus.COMPLETED);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(primary));
+
+        assertThrows(BadRequestException.class,
+                () -> requestService.mergeRequests(new MergeRequestsRequest(1L, List.of(2L))));
+    }
+
+    @Test
+    void updateStatus_completingPrimary_propagatesToMergedSecondaries() {
+        BookRequest primary = sampleRequest(300);
+        ReflectionTestUtils.setField(primary, "id", 1L);
+        primary.setBookLink("https://example.com/final");
+        primary.setGeneratedBookName("Gitagovinda-final");
+        BookRequest secondary = sampleRequest(250);
+        ReflectionTestUtils.setField(secondary, "id", 2L);
+        secondary.setMergedIntoId(1L);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(primary));
+        when(requestRepository.findByMergedIntoId(1L)).thenReturn(List.of(secondary));
+
+        requestService.updateStatus(1L, RequestStatus.COMPLETED);
+
+        assertEquals(RequestStatus.COMPLETED, secondary.getStatus());
+        assertEquals("https://example.com/final", secondary.getBookLink());
+        assertEquals("Gitagovinda-final", secondary.getGeneratedBookName());
+        assertEquals(250, secondary.getPagesDelivered());
+        assertNotNull(secondary.getCompletedDate());
+        verify(emailService).sendCompletionEmail(primary);
+        verify(emailService).sendCompletionEmail(secondary);
+    }
+
+    @Test
+    void dashboard_forecastFromRecentCompletions() {
+        BookRequest done = sampleRequest(300);
+        done.setStatus(RequestStatus.COMPLETED);
+        done.setPagesDelivered(300);
+        done.setCompletedDate(LocalDateTime.now().minusDays(5));
+        BookRequest open = sampleRequest(600);
+        open.setPagesDelivered(0);
+        when(requestRepository.findAll()).thenReturn(List.of(done, open));
+        when(userRepository.findAllByOrderByCreatedAtAsc()).thenReturn(List.of(user));
+        when(requestRepository.findTop8ByDeletedFalseOrderByCreatedAtDesc())
+                .thenReturn(List.of());
+
+        var d = requestService.dashboard();
+
+        assertNotNull(d.forecast());
+        assertEquals(10.0, d.forecast().pagesPerDay(), 0.001); // 300 pages / 30 days
+        assertEquals(600, d.forecast().pendingPages());
+        assertEquals(LocalDate.now().plusDays(60), d.forecast().estimatedClearDate());
+    }
+
+    @Test
+    void dashboard_forecastNullDateWhenNoRecentCompletions() {
+        BookRequest open = sampleRequest(600);
+        when(requestRepository.findAll()).thenReturn(List.of(open));
+        when(userRepository.findAllByOrderByCreatedAtAsc()).thenReturn(List.of(user));
+        when(requestRepository.findTop8ByDeletedFalseOrderByCreatedAtDesc())
+                .thenReturn(List.of());
+
+        var d = requestService.dashboard();
+
+        assertNotNull(d.forecast());
+        assertEquals(0.0, d.forecast().pagesPerDay(), 0.001);
+        assertNull(d.forecast().estimatedClearDate());
     }
 }
