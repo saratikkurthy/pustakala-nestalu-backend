@@ -12,6 +12,7 @@ import com.sarat.bookrequest.dto.CreateNoteRequest;
 import com.sarat.bookrequest.dto.GeneratedBookNameRequest;
 import com.sarat.bookrequest.dto.ImportResultResponse;
 import com.sarat.bookrequest.dto.MergeRequestsRequest;
+import com.sarat.bookrequest.dto.MergeSuggestionResponse;
 import com.sarat.bookrequest.dto.NoteResponse;
 import com.sarat.bookrequest.dto.NoteSearchResponse;
 import com.sarat.bookrequest.dto.PagesDeliveredRequest;
@@ -165,6 +166,12 @@ public class AdminRequestController {
     public ResponseEntity<List<AdminBookRequestResponse>> mergeRequests(
             @Valid @RequestBody MergeRequestsRequest request) {
         return ResponseEntity.ok(requestService.mergeRequests(request));
+    }
+
+    /** Suggested duplicate groups among open requests (fuzzy title match). */
+    @GetMapping("/merge-suggestions")
+    public ResponseEntity<List<MergeSuggestionResponse>> mergeSuggestions() {
+        return ResponseEntity.ok(requestService.mergeSuggestions());
     }
 
     /** Delete a request (e.g. a duplicate entry) — soft delete to recycle bin. */

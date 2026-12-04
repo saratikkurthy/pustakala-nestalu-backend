@@ -47,6 +47,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -921,6 +922,48 @@ class BookRequestServiceTest {
     }
 
     @Test
+    void bulkUpdate_addPages_addsToEachRequest() {
+        BookRequest a = sampleRequest(300);
+        ReflectionTestUtils.setField(a, "id", 1L);
+        a.setPagesDelivered(10);
+        BookRequest b = sampleRequest(200);
+        ReflectionTestUtils.setField(b, "id", 2L);
+        b.setPagesDelivered(20);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(a));
+        when(requestRepository.findById(2L)).thenReturn(Optional.of(b));
+
+        var updated = requestService.bulkUpdate(new BulkUpdateRequest(
+                List.of(1L, 2L), null, null, null, null, null, 5));
+
+        assertEquals(15, a.getPagesDelivered());
+        assertEquals(25, b.getPagesDelivered());
+        assertEquals(15, updated.get(0).pagesDelivered());
+        // The PAGES_UPDATED event keeps the "old → new" shape the
+        // progress sparkline parser relies on.
+        ArgumentCaptor<RequestEvent> captor = ArgumentCaptor.forClass(RequestEvent.class);
+        verify(eventRepository, atLeastOnce()).save(captor.capture());
+        assertTrue(captor.getAllValues().stream().anyMatch(e ->
+                "PAGES_UPDATED".equals(e.getEventType())
+                        && e.getDescription().endsWith("→ 15")));
+        assertTrue(captor.getAllValues().stream().anyMatch(e ->
+                "PAGES_UPDATED".equals(e.getEventType())
+                        && e.getDescription().endsWith("→ 25")));
+    }
+
+    @Test
+    void bulkUpdate_addPages_floorsAtZero() {
+        BookRequest a = sampleRequest(300);
+        ReflectionTestUtils.setField(a, "id", 1L);
+        a.setPagesDelivered(3);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(a));
+
+        requestService.bulkUpdate(new BulkUpdateRequest(
+                List.of(1L), null, null, null, null, null, -10));
+
+        assertEquals(0, a.getPagesDelivered());
+    }
+
+    @Test
     void updateMyRequest_editsNewRequest() {
         BookRequest request = sampleRequest(300);
         when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
@@ -1419,6 +1462,97 @@ class BookRequestServiceTest {
 
         assertThrows(BadRequestException.class,
                 () -> requestService.mergeRequests(new MergeRequestsRequest(1L, List.of(2L))));
+    }
+
+    private BookRequest titledRequest(long id, String title, LocalDateTime requestDate) {
+        BookRequest r = new BookRequest(user, "Ram Kumar", "ram@example.com",
+                title, 100, null, null);
+        ReflectionTestUtils.setField(r, "id", id);
+        r.setRequestDate(requestDate);
+        return r;
+    }
+
+    @Test
+    void mergeSuggestions_groupsExactNormalizedTitles() {
+        LocalDateTime base = LocalDateTime.of(2026, 11, 1, 10, 0);
+        BookRequest a = titledRequest(1L, "Gitagovinda", base);
+        BookRequest b = titledRequest(2L, "  gitagovinda ", base.plusDays(1));
+        BookRequest c = titledRequest(3L, "GITAGOVINDA!", base.plusDays(2));
+        BookRequest d = titledRequest(4L, "Skanda Puranam", base.plusDays(3));
+        BookRequest e = titledRequest(5L, "skanda puranam", base.plusDays(4));
+        when(requestRepository
+                .findByDeletedFalseAndStatusInOrderByPriorityDescRequestDateAscIdAsc(any()))
+                .thenReturn(List.of(a, b, c, d, e));
+
+        var groups = requestService.mergeSuggestions();
+
+        assertEquals(2, groups.size());
+        // Largest group first; members oldest first.
+        assertEquals(3, groups.get(0).requests().size());
+        assertEquals("Gitagovinda", groups.get(0).representativeTitle());
+        assertEquals(1L, groups.get(0).requests().get(0).id());
+        assertEquals(2L, groups.get(0).requests().get(1).id());
+        assertEquals(3L, groups.get(0).requests().get(2).id());
+        assertEquals("ram", groups.get(0).requests().get(0).requesterLoginId());
+        assertEquals("NEW", groups.get(0).requests().get(0).status());
+        assertEquals(2, groups.get(1).requests().size());
+    }
+
+    @Test
+    void mergeSuggestions_groupsNearMissTitles() {
+        LocalDateTime base = LocalDateTime.of(2026, 11, 1, 10, 0);
+        // Levenshtein 1 (spacing difference).
+        BookRequest a = titledRequest(1L, "Gitagovinda", base);
+        BookRequest b = titledRequest(2L, "Gita Govinda", base.plusDays(1));
+        // Containment (volume suffix).
+        BookRequest c = titledRequest(3L, "Skanda Puranam", base.plusDays(2));
+        BookRequest d = titledRequest(4L, "Skanda Puranam Vol 1", base.plusDays(3));
+        when(requestRepository
+                .findByDeletedFalseAndStatusInOrderByPriorityDescRequestDateAscIdAsc(any()))
+                .thenReturn(List.of(a, b, c, d));
+
+        var groups = requestService.mergeSuggestions();
+
+        assertEquals(2, groups.size());
+        assertTrue(groups.stream().allMatch(g -> g.requests().size() == 2));
+    }
+
+    @Test
+    void mergeSuggestions_dissimilarTitles_noGroups() {
+        LocalDateTime base = LocalDateTime.of(2026, 11, 1, 10, 0);
+        BookRequest a = titledRequest(1L, "Gitagovinda", base);
+        BookRequest b = titledRequest(2L, "Skanda Puranam", base.plusDays(1));
+        BookRequest c = titledRequest(3L, "Bhagavata Purana", base.plusDays(2));
+        when(requestRepository
+                .findByDeletedFalseAndStatusInOrderByPriorityDescRequestDateAscIdAsc(any()))
+                .thenReturn(List.of(a, b, c));
+
+        assertTrue(requestService.mergeSuggestions().isEmpty());
+    }
+
+    @Test
+    void mergeSuggestions_excludesMergedDeletedAndNonOpen() {
+        LocalDateTime base = LocalDateTime.of(2026, 11, 1, 10, 0);
+        BookRequest open1 = titledRequest(1L, "Gitagovinda", base);
+        BookRequest merged = titledRequest(2L, "Gitagovinda", base.plusDays(1));
+        merged.setMergedIntoId(1L);
+        BookRequest completed = titledRequest(3L, "Gitagovinda", base.plusDays(2));
+        completed.setStatus(RequestStatus.COMPLETED);
+        BookRequest rejected = titledRequest(4L, "Gitagovinda", base.plusDays(3));
+        rejected.setStatus(RequestStatus.REJECTED);
+        BookRequest deleted = titledRequest(5L, "Gitagovinda", base.plusDays(4));
+        deleted.setDeleted(true);
+        BookRequest open2 = titledRequest(6L, "Gitagovinda", base.plusDays(5));
+        when(requestRepository
+                .findByDeletedFalseAndStatusInOrderByPriorityDescRequestDateAscIdAsc(any()))
+                .thenReturn(List.of(open1, merged, completed, rejected, deleted, open2));
+
+        var groups = requestService.mergeSuggestions();
+
+        assertEquals(1, groups.size());
+        assertEquals(2, groups.get(0).requests().size());
+        assertEquals(1L, groups.get(0).requests().get(0).id());
+        assertEquals(6L, groups.get(0).requests().get(1).id());
     }
 
     @Test

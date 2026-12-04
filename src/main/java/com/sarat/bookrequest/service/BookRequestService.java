@@ -11,6 +11,7 @@ import com.sarat.bookrequest.dto.CreateBookRequestRequest;
 import com.sarat.bookrequest.dto.DashboardResponse;
 import com.sarat.bookrequest.dto.ImportResultResponse;
 import com.sarat.bookrequest.dto.MergeRequestsRequest;
+import com.sarat.bookrequest.dto.MergeSuggestionResponse;
 import com.sarat.bookrequest.dto.NoteResponse;
 import com.sarat.bookrequest.dto.ProgressPoint;
 import com.sarat.bookrequest.dto.RequestEventResponse;
@@ -43,6 +44,7 @@ import java.time.YearMonth;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -156,6 +158,155 @@ public class BookRequestService {
             result.put(r.getId(), others);
         }
         return result;
+    }
+
+    /** Stronger title normalization for fuzzy duplicate matching:
+     *  lowercase, strip punctuation/symbols, collapse whitespace.
+     *  Letters, combining marks (e.g. Telugu vowel signs) and digits
+     *  are kept so Indic-script titles survive normalization. */
+    static String normalizeTitleFuzzy(String title) {
+        if (title == null) {
+            return "";
+        }
+        return title.toLowerCase()
+                .replaceAll("[^\\p{L}\\p{M}\\p{N}]+", " ")
+                .trim()
+                .replaceAll("\\s+", " ");
+    }
+
+    /** Classic Levenshtein edit distance (two-row dynamic program). */
+    static int levenshtein(String a, String b) {
+        if (a.equals(b)) {
+            return 0;
+        }
+        if (a.isEmpty()) {
+            return b.length();
+        }
+        if (b.isEmpty()) {
+            return a.length();
+        }
+        int[] prev = new int[b.length() + 1];
+        int[] curr = new int[b.length() + 1];
+        for (int j = 0; j <= b.length(); j++) {
+            prev[j] = j;
+        }
+        for (int i = 1; i <= a.length(); i++) {
+            curr[0] = i;
+            for (int j = 1; j <= b.length(); j++) {
+                int cost = a.charAt(i - 1) == b.charAt(j - 1) ? 0 : 1;
+                curr[j] = Math.min(
+                        Math.min(curr[j - 1] + 1, prev[j] + 1),
+                        prev[j - 1] + cost);
+            }
+            int[] swap = prev;
+            prev = curr;
+            curr = swap;
+        }
+        return prev[b.length()];
+    }
+
+    /**
+     * Fuzzy "same book" test used by merge suggestions and the merge
+     * endpoint: normalized titles equal, one containing the other, or
+     * within edit distance 2 (typos / spacing differences).
+     */
+    static boolean titlesSimilar(String a, String b) {
+        String na = normalizeTitleFuzzy(a);
+        String nb = normalizeTitleFuzzy(b);
+        if (na.isEmpty() || nb.isEmpty()) {
+            return false;
+        }
+        if (na.equals(nb) || na.contains(nb) || nb.contains(na)) {
+            return true;
+        }
+        // Edit distance cannot beat the length difference; skip the DP
+        // when the titles are obviously different books.
+        if (Math.abs(na.length() - nb.length()) > 2) {
+            return false;
+        }
+        return levenshtein(na, nb) <= 2;
+    }
+
+    /**
+     * Suggested duplicate groups among open requests (not deleted, not
+     * already merged, status New/In Progress/OCR), matched fuzzily by
+     * title — broader than the exact same-book grouping. Each group
+     * has at least two requests, oldest first; groups are sorted by
+     * size descending.
+     */
+    @Transactional(readOnly = true)
+    public List<MergeSuggestionResponse> mergeSuggestions() {
+        List<BookRequest> open = new ArrayList<>();
+        for (BookRequest r : openQueue()) {
+            // openQueue() already excludes deleted/merged via its query
+            // and in-memory filter; re-check defensively.
+            if (!r.isDeleted() && OPEN_STATUSES.contains(r.getStatus())) {
+                open.add(r);
+            }
+        }
+        int n = open.size();
+        int[] parent = new int[n];
+        for (int i = 0; i < n; i++) {
+            parent[i] = i;
+        }
+        for (int i = 0; i < n; i++) {
+            for (int j = i + 1; j < n; j++) {
+                if (titlesSimilar(open.get(i).getBookTitle(), open.get(j).getBookTitle())) {
+                    union(parent, i, j);
+                }
+            }
+        }
+        Map<Integer, List<BookRequest>> byRoot = new HashMap<>();
+        for (int i = 0; i < n; i++) {
+            byRoot.computeIfAbsent(find(parent, i), k -> new ArrayList<>()).add(open.get(i));
+        }
+        Comparator<BookRequest> oldestFirst = Comparator
+                .comparing(BookRequest::getRequestDate,
+                        Comparator.nullsLast(Comparator.naturalOrder()))
+                .thenComparing(BookRequest::getId,
+                        Comparator.nullsLast(Comparator.naturalOrder()));
+        List<MergeSuggestionResponse> groups = new ArrayList<>();
+        for (List<BookRequest> members : byRoot.values()) {
+            if (members.size() < 2) {
+                continue;
+            }
+            members.sort(oldestFirst);
+            List<MergeSuggestionResponse.Item> items = members.stream()
+                    .map(r -> new MergeSuggestionResponse.Item(
+                            r.getId(),
+                            r.getBookTitle(),
+                            r.getUser() == null ? null : r.getUser().getLoginId(),
+                            r.getStatus().name(),
+                            r.getRequestDate()))
+                    .toList();
+            groups.add(new MergeSuggestionResponse(members.get(0).getBookTitle(), items));
+        }
+        groups.sort(Comparator
+                .comparingInt((MergeSuggestionResponse g) -> g.requests().size()).reversed()
+                .thenComparing(g -> g.requests().get(0).requestDate(),
+                        Comparator.nullsLast(Comparator.naturalOrder())));
+        return groups;
+    }
+
+    private static int find(int[] parent, int i) {
+        int root = i;
+        while (parent[root] != root) {
+            root = parent[root];
+        }
+        while (parent[i] != root) {
+            int next = parent[i];
+            parent[i] = root;
+            i = next;
+        }
+        return root;
+    }
+
+    private static void union(int[] parent, int i, int j) {
+        int ri = find(parent, i);
+        int rj = find(parent, j);
+        if (ri != rj) {
+            parent[rj] = ri;
+        }
     }
 
     private BookRequestResponse toResponse(BookRequest request) {
@@ -878,7 +1029,6 @@ public class BookRequestService {
             throw new BadRequestException(
                     "Only open requests (New, In Progress, OCR) can be merged.");
         }
-        String primaryTitle = normalizeTitle(primary.getBookTitle());
         List<BookRequest> secondaries = new ArrayList<>();
         java.util.Set<Long> seen = new java.util.HashSet<>();
         for (Long mergedId : dto.mergedIds()) {
@@ -894,7 +1044,7 @@ public class BookRequestService {
                 throw new BadRequestException(
                         "Only open requests (New, In Progress, OCR) can be merged.");
             }
-            if (!normalizeTitle(secondary.getBookTitle()).equals(primaryTitle)) {
+            if (!titlesSimilar(primary.getBookTitle(), secondary.getBookTitle())) {
                 throw new BadRequestException(
                         "\"" + secondary.getBookTitle() + "\" does not match the primary book \""
                                 + primary.getBookTitle() + "\". Only requests for the same book "
@@ -1188,7 +1338,8 @@ public class BookRequestService {
 
     /**
      * Bulk update: applies the non-null fields (status, pagesDelivered,
-     * priority) to every listed request. Unknown ids are skipped.
+     * addPages, priority, dueDate, category) to every listed request.
+     * Unknown ids are skipped.
      * Completing a request sets its completed date and emails the user.
      */
     @Transactional
@@ -1219,6 +1370,13 @@ public class BookRequestService {
             }
             if (dto.pagesDelivered() != null) {
                 request.setPagesDelivered(dto.pagesDelivered());
+            }
+            if (dto.addPages() != null) {
+                // Relative update (e.g. today's OCR batch); floored at 0.
+                // The PAGES_UPDATED event below keeps the "old → new"
+                // shape the progress sparkline parser relies on.
+                request.setPagesDelivered(
+                        Math.max(0, request.getPagesDelivered() + dto.addPages()));
             }
             if (dto.priority() != null) {
                 request.setPriority(dto.priority());
