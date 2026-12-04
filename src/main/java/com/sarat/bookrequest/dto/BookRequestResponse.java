@@ -28,7 +28,8 @@ public record BookRequestResponse(
         long noteCount,
         List<ProgressPoint> progressPoints,
         Integer queuePosition,
-        String language
+        String language,
+        String generatedBookName
 ) {
     public static BookRequestResponse from(BookRequest request) {
         return from(request, 0, List.of());
@@ -64,7 +65,8 @@ public record BookRequestResponse(
                 noteCount,
                 progressPoints == null ? List.of() : progressPoints,
                 queuePosition,
-                request.getLanguage()
+                request.getLanguage(),
+                request.getGeneratedBookName()
         );
     }
 }

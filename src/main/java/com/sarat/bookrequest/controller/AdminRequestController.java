@@ -5,6 +5,7 @@ import com.sarat.bookrequest.dto.AdminCreateBookRequestRequest;
 import com.sarat.bookrequest.dto.BulkUpdateRequest;
 import com.sarat.bookrequest.dto.CompletedDateRequest;
 import com.sarat.bookrequest.dto.CreateNoteRequest;
+import com.sarat.bookrequest.dto.GeneratedBookNameRequest;
 import com.sarat.bookrequest.dto.ImportResultResponse;
 import com.sarat.bookrequest.dto.NoteResponse;
 import com.sarat.bookrequest.dto.PagesDeliveredRequest;
@@ -93,6 +94,14 @@ public class AdminRequestController {
     public ResponseEntity<AdminBookRequestResponse> updatePriority(
             @PathVariable Long id, @Valid @RequestBody PriorityRequest request) {
         return ResponseEntity.ok(requestService.updatePriority(id, request.priority()));
+    }
+
+    /** Set (or clear) the generated book name of a request. */
+    @PatchMapping("/{id}/generated-book-name")
+    public ResponseEntity<AdminBookRequestResponse> updateGeneratedBookName(
+            @PathVariable Long id, @Valid @RequestBody GeneratedBookNameRequest request) {
+        return ResponseEntity.ok(
+                requestService.updateGeneratedBookName(id, request.generatedBookName()));
     }
 
     /** Bulk update: set status / pages delivered / priority on many requests. */

@@ -228,6 +228,11 @@ public class EmailService {
             if (request.getBookLink() != null && !request.getBookLink().isBlank()) {
                 body.append("\nBook link: ").append(request.getBookLink()).append("\n");
             }
+            if (request.getGeneratedBookName() != null
+                    && !request.getGeneratedBookName().isBlank()) {
+                body.append("\nGenerated book name: ")
+                        .append(request.getGeneratedBookName()).append("\n");
+            }
             body.append("\nPages delivered: ").append(request.getPagesDelivered());
             if (request.getPagesRequested() != null) {
                 body.append(" of ").append(request.getPagesRequested());

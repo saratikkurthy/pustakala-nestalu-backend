@@ -73,6 +73,12 @@ public class BookRequest {
     @Column(length = 80)
     private String language;
 
+    // Name of the generated output book/file for this request, assigned
+    // by the admin (usually at completion) so the right generated book
+    // can be tracked and shared with the right user.
+    @Column(length = 255)
+    private String generatedBookName;
+
     @Column(nullable = false, columnDefinition = "boolean not null default false")
     private boolean deleted;
 
@@ -243,6 +249,14 @@ public class BookRequest {
 
     public void setLanguage(String language) {
         this.language = language;
+    }
+
+    public String getGeneratedBookName() {
+        return generatedBookName;
+    }
+
+    public void setGeneratedBookName(String generatedBookName) {
+        this.generatedBookName = generatedBookName;
     }
 
     public boolean isDeleted() {

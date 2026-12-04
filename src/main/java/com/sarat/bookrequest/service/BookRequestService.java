@@ -389,6 +389,9 @@ public class BookRequestService {
         if (dto.language() != null && !dto.language().isBlank()) {
             request.setLanguage(dto.language().trim());
         }
+        if (dto.generatedBookName() != null && !dto.generatedBookName().isBlank()) {
+            request.setGeneratedBookName(dto.generatedBookName().trim());
+        }
         BookRequest saved = requestRepository.save(request);
         logEvent(saved, "CREATED", "Request added by admin for " + user.getDisplayName());
         return toAdminResponse(saved);
@@ -671,6 +674,10 @@ public class BookRequestService {
                 ? null : dto.category().trim());
         request.setLanguage(dto.language() == null || dto.language().isBlank()
                 ? null : dto.language().trim());
+        String oldGeneratedBookName = request.getGeneratedBookName();
+        request.setGeneratedBookName(dto.generatedBookName() == null
+                || dto.generatedBookName().isBlank()
+                ? null : dto.generatedBookName().trim());
         BookRequest saved = requestRepository.save(request);
         boolean logged = false;
         if (status != oldStatus) {
@@ -690,6 +697,12 @@ public class BookRequestService {
             logEvent(saved, "PRIORITY_CHANGED",
                     "Priority: " + (oldPriority ? "Yes" : "No") + " → "
                             + (saved.isPriority() ? "Yes" : "No"));
+            logged = true;
+        }
+        if (!java.util.Objects.equals(oldGeneratedBookName, saved.getGeneratedBookName())) {
+            logEvent(saved, "EDITED", saved.getGeneratedBookName() == null
+                    ? "Generated book name cleared"
+                    : "Generated book name set to \"" + saved.getGeneratedBookName() + "\"");
             logged = true;
         }
         if (!logged) {
@@ -1044,8 +1057,7 @@ public class BookRequestService {
     }
 
     @Transactional
-    public AdminBookRequestResponse updatePagesDelivered(Long id, int pagesDelivered) {
-        BookRequest request = getRequest(id);
+    public AdminBookRequestResponse updatePagesDelivered(Long id, int pagesDelivered) {        BookRequest request = getRequest(id);
         if (pagesDelivered < 0) {
             throw new BadRequestException("pagesDelivered cannot be negative.");
         }
@@ -1056,6 +1068,27 @@ public class BookRequestService {
         if (pagesDelivered != oldPages) {
             logEvent(saved, "PAGES_UPDATED",
                     "Pages delivered: " + oldPages + " → " + pagesDelivered);
+        }
+        return toAdminResponse(saved);
+    }
+
+    /**
+     * Admin assigns (or clears, with null/blank) the generated book name —
+     * the name of the output book/file produced for this request, so the
+     * right generated book can be tracked and shared with the right user.
+     */
+    @Transactional
+    public AdminBookRequestResponse updateGeneratedBookName(Long id, String generatedBookName) {
+        BookRequest request = getRequest(id);
+        String newName = generatedBookName == null || generatedBookName.isBlank()
+                ? null : generatedBookName.trim();
+        String oldName = request.getGeneratedBookName();
+        request.setGeneratedBookName(newName);
+        BookRequest saved = requestRepository.save(request);
+        if (!java.util.Objects.equals(oldName, newName)) {
+            logEvent(saved, "EDITED", newName == null
+                    ? "Generated book name cleared"
+                    : "Generated book name set to \"" + newName + "\"");
         }
         return toAdminResponse(saved);
     }
@@ -1175,6 +1208,10 @@ public class BookRequestService {
         String language = value(row, columns, "language");
         if (language != null && !language.isBlank()) {
             request.setLanguage(language.trim());
+        }
+        String generatedBookName = value(row, columns, "generatedbookname");
+        if (generatedBookName != null && !generatedBookName.isBlank()) {
+            request.setGeneratedBookName(generatedBookName.trim());
         }
         BookRequest saved = requestRepository.save(request);
         logEvent(saved, "CREATED", "Request imported from CSV for " + user.getDisplayName());

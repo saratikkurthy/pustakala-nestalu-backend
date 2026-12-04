@@ -1219,6 +1219,50 @@ class BookRequestServiceTest {
     }
 
     @Test
+    void adminCreateRequest_withGeneratedBookName_setsIt() {
+        when(userRepository.findById(7L)).thenReturn(Optional.of(user));
+
+        AdminBookRequestResponse response = requestService.adminCreateRequest(
+                new AdminCreateBookRequestRequest(7L, "Ram Kumar", "ram@example.com",
+                        "Gitagovinda", 300, null, null, null, null, null, null, null,
+                        null, null, null, null, null, "Gitagovinda-Telugu-OCR.pdf"));
+
+        assertEquals("Gitagovinda-Telugu-OCR.pdf", response.generatedBookName());
+    }
+
+    @Test
+    void updateRequest_withGeneratedBookName_updatesAndBlankClears() {
+        BookRequest request = sampleRequest(300);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+
+        AdminBookRequestResponse updated = requestService.updateRequest(1L,
+                new UpdateBookRequestRequest("Ram Kumar", "ram@example.com",
+                        "Gitagovinda", 300, null, null, null, null, null, null, null,
+                        null, null, null, null, "Gitagovinda-Final.pdf"));
+        assertEquals("Gitagovinda-Final.pdf", updated.generatedBookName());
+
+        AdminBookRequestResponse cleared = requestService.updateRequest(1L,
+                new UpdateBookRequestRequest("Ram Kumar", "ram@example.com",
+                        "Gitagovinda", 300, null, null, null, null, null, null, null,
+                        null, null, null, null, "  "));
+        assertNull(cleared.generatedBookName());
+    }
+
+    @Test
+    void updateGeneratedBookName_setsTrimsAndClears() {
+        BookRequest request = sampleRequest(300);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+
+        AdminBookRequestResponse updated = requestService.updateGeneratedBookName(
+                1L, "  Gitagovinda-OCR-v2.pdf  ");
+        assertEquals("Gitagovinda-OCR-v2.pdf", updated.generatedBookName());
+        verify(eventRepository).save(any());
+
+        AdminBookRequestResponse cleared = requestService.updateGeneratedBookName(1L, null);
+        assertNull(cleared.generatedBookName());
+    }
+
+    @Test
     void dashboard_languageCounts() {
         BookRequest a = sampleRequest(300);
         a.setLanguage("Sanskrit");
