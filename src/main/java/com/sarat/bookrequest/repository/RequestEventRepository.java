@@ -20,4 +20,9 @@ public interface RequestEventRepository extends JpaRepository<RequestEvent, Long
      *  daily pages-delivered total (PAGES_UPDATED events of today). */
     List<RequestEvent> findByEventTypeAndCreatedAtGreaterThanEqualAndCreatedAtLessThan(
             String eventType, LocalDateTime from, LocalDateTime to);
+
+    /** Events of one type in a time window [from, to), oldest first —
+     *  used for the activity heatmap and the weekly KPI trends. */
+    List<RequestEvent> findByEventTypeAndCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtAsc(
+            String eventType, LocalDateTime from, LocalDateTime to);
 }

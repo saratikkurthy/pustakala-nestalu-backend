@@ -37,8 +37,11 @@ import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.temporal.TemporalAdjusters;
 import java.util.List;
 import java.util.Optional;
 
@@ -2049,5 +2052,180 @@ class BookRequestServiceTest {
                 List.of(99L), "https://example.com/final.pdf", null));
 
         assertEquals(List.of(), result);
+    }
+
+    // ---- v40: dashboard date range, activity heatmap, KPI trends ----
+
+    private BookRequest datedRequest(long id, Integer pagesRequested,
+                                     LocalDateTime requestDate) {
+        BookRequest r = sampleRequest(pagesRequested);
+        ReflectionTestUtils.setField(r, "id", id);
+        r.setRequestDate(requestDate);
+        ReflectionTestUtils.setField(r, "updatedAt", LocalDateTime.now());
+        return r;
+    }
+
+    /** Server-local timestamp that is noon America/Chicago on the
+     *  given date — round-trips to that Chicago date in any JVM zone. */
+    private static LocalDateTime chicagoNoon(LocalDate date) {
+        return date.atTime(12, 0).atZone(ZoneId.of("America/Chicago"))
+                .withZoneSameInstant(ZoneId.systemDefault()).toLocalDateTime();
+    }
+
+    private static RequestEvent pagesEvent(long requestId, String description,
+                                           LocalDateTime createdAt) {
+        RequestEvent e = new RequestEvent(requestId, "Gitagovinda",
+                "PAGES_UPDATED", description);
+        if (createdAt != null) {
+            ReflectionTestUtils.setField(e, "createdAt", createdAt);
+        }
+        return e;
+    }
+
+    @Test
+    void dashboard_rangeScopesPeriodAggregates() {
+        BookRequest a = datedRequest(1L, 300, LocalDateTime.of(2026, 11, 10, 10, 0));
+        BookRequest b = datedRequest(2L, 100, LocalDateTime.of(2026, 11, 20, 10, 0));
+        b.setStatus(RequestStatus.COMPLETED);
+        b.setPagesDelivered(100);
+        b.setCompletedDate(LocalDateTime.of(2026, 11, 25, 10, 0));
+        BookRequest c = datedRequest(3L, 500, LocalDateTime.of(2026, 9, 1, 10, 0));
+        c.setStatus(RequestStatus.COMPLETED);
+        c.setPagesDelivered(500);
+        c.setCompletedDate(LocalDateTime.of(2026, 9, 10, 10, 0));
+        BookRequest d = datedRequest(4L, 50, LocalDateTime.of(2026, 12, 20, 10, 0));
+        d.setDueDate(LocalDateTime.now().minusDays(1)); // overdue (current-state)
+        when(requestRepository.findAll()).thenReturn(List.of(a, b, c, d));
+        when(userRepository.findAllByOrderByCreatedAtAsc()).thenReturn(List.of(user));
+
+        var ranged = requestService.dashboard(
+                LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 30));
+
+        // Period aggregates cover only A and B (requested in November).
+        assertEquals(2, ranged.totalRequests());
+        assertEquals(1, ranged.notStarted());
+        assertEquals(1, ranged.completed());
+        assertEquals(400, ranged.totalPagesRequested());
+        assertEquals(100, ranged.totalPagesDelivered()); // completed-only
+        assertEquals(50, ranged.completionPercent());
+        assertEquals(25, ranged.pagesPercent());
+        assertEquals(2, ranged.users().get(0).total());
+        assertEquals(1, ranged.users().get(0).completed());
+        assertEquals(1, ranged.monthly().size());
+        assertEquals("2026-11", ranged.monthly().get(0).month());
+        assertEquals(2, ranged.monthly().get(0).count());
+        assertEquals(400, ranged.monthlyPages().get(0).pagesRequested());
+        assertEquals(100, ranged.monthlyPages().get(0).pagesDelivered());
+        assertEquals(2, ranged.recentRequests().size());
+        assertEquals(5.0, ranged.avgCompletionDays());
+        assertEquals(LocalDate.of(2026, 11, 1), ranged.rangeFrom());
+        assertEquals(LocalDate.of(2026, 11, 30), ranged.rangeTo());
+        // Current-state figures ignore the range: D is overdue and
+        // its 50 pages still count as pending.
+        assertEquals(1, ranged.overdueCount());
+        assertEquals(350, ranged.pendingPages()); // A 300 + D 50
+
+        // Without a range everything is back to all-time.
+        when(requestRepository.findTop8ByDeletedFalseOrderByCreatedAtDesc())
+                .thenReturn(List.of());
+        var allTime = requestService.dashboard();
+        assertEquals(4, allTime.totalRequests());
+        assertEquals(6, allTime.monthly().size());
+        assertNull(allTime.rangeFrom());
+        assertNull(allTime.rangeTo());
+    }
+
+    @Test
+    void activityHeatmap_zeroFillsAndSumsDeltas() {
+        LocalDate today = LocalDate.now(ZoneId.of("America/Chicago"));
+        var e1 = pagesEvent(1L, "Pages delivered: 0 → 40", chicagoNoon(today));
+        var e2 = pagesEvent(1L, "Pages delivered: 40 → 25", chicagoNoon(today));
+        var e3 = pagesEvent(2L, "Pages delivered: 0 → 10",
+                chicagoNoon(today.minusDays(2)));
+        var wrongType = new RequestEvent(2L, "Gitagovinda", "STATUS_CHANGED",
+                "Pages delivered: 0 → 999");
+        ReflectionTestUtils.setField(wrongType, "createdAt", chicagoNoon(today));
+        var junk = pagesEvent(2L, "Pages delivered updated", chicagoNoon(today));
+        var noDate = pagesEvent(2L, "Pages delivered: 0 → 500", null);
+        when(eventRepository
+                .findByEventTypeAndCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtAsc(
+                        eq("PAGES_UPDATED"), any(), any()))
+                .thenReturn(List.of(e1, e2, e3, wrongType, junk, noDate));
+
+        var days = requestService.activityHeatmap(30);
+
+        assertEquals(30, days.size());
+        assertEquals(today.minusDays(29).toString(), days.get(0).date());
+        assertEquals(0, days.get(0).pages()); // zero-filled
+        assertEquals(today.minusDays(2).toString(), days.get(27).date());
+        assertEquals(10, days.get(27).pages());
+        assertEquals(today.toString(), days.get(29).date());
+        assertEquals(25, days.get(29).pages()); // 40 − 15
+    }
+
+    @Test
+    void activityHeatmap_clampsDays() {
+        when(eventRepository
+                .findByEventTypeAndCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtAsc(
+                        eq("PAGES_UPDATED"), any(), any()))
+                .thenReturn(List.of());
+
+        assertEquals(30, requestService.activityHeatmap(5).size());
+        assertEquals(366, requestService.activityHeatmap(1000).size());
+        assertEquals(182, requestService.activityHeatmap(null).size());
+    }
+
+    @Test
+    void buildTrends_bucketsByWeek() {
+        LocalDate firstMonday = LocalDate.of(2026, 10, 19); // a Monday
+        BookRequest r1 = datedRequest(1L, 100, chicagoNoon(firstMonday));
+        BookRequest r2 = datedRequest(2L, 100, chicagoNoon(firstMonday.plusDays(8)));
+        BookRequest r3 = datedRequest(3L, 100, chicagoNoon(firstMonday.minusDays(1)));
+        BookRequest r4 = datedRequest(4L, 100, chicagoNoon(firstMonday.plusDays(2)));
+        r4.setStatus(RequestStatus.COMPLETED);
+        r4.setCompletedDate(chicagoNoon(firstMonday.plusDays(15)));
+        BookRequest r5 = datedRequest(5L, 100, chicagoNoon(firstMonday.plusDays(3)));
+        r5.setStatus(RequestStatus.COMPLETED);
+        r5.setCompletedDate(chicagoNoon(firstMonday.plusDays(60))); // outside window
+
+        var e1 = pagesEvent(1L, "Pages delivered: 0 → 30",
+                chicagoNoon(firstMonday.plusDays(1)));
+        var e2 = pagesEvent(1L, "Pages delivered: 30 → 10",
+                chicagoNoon(firstMonday.plusDays(8)));
+        var e3 = pagesEvent(1L, "Pages delivered: 0 → 999", null);
+        var e4 = new RequestEvent(1L, "Gitagovinda", "STATUS_CHANGED",
+                "Pages delivered: 0 → 999");
+        ReflectionTestUtils.setField(e4, "createdAt",
+                chicagoNoon(firstMonday.plusDays(1)));
+
+        var trends = BookRequestService.buildTrends(
+                List.of(r1, r2, r3, r4, r5), List.of(e1, e2, e3, e4), firstMonday);
+
+        assertEquals(8, trends.weekLabels().size());
+        assertEquals("2026-10-19", trends.weekLabels().get(0));
+        assertEquals("2026-12-07", trends.weekLabels().get(7));
+        assertEquals(List.of(3L, 1L, 0L, 0L, 0L, 0L, 0L, 0L), trends.newRequests());
+        assertEquals(List.of(0L, 0L, 1L, 0L, 0L, 0L, 0L, 0L), trends.completed());
+        assertEquals(List.of(30L, -20L, 0L, 0L, 0L, 0L, 0L, 0L),
+                trends.pagesDelivered());
+    }
+
+    @Test
+    void dashboard_trendsPresentWithEightWeeks() {
+        when(requestRepository.findAll()).thenReturn(List.of(sampleRequest(100)));
+        when(userRepository.findAllByOrderByCreatedAtAsc()).thenReturn(List.of(user));
+        when(requestRepository.findTop8ByDeletedFalseOrderByCreatedAtDesc())
+                .thenReturn(List.of());
+
+        var d = requestService.dashboard();
+
+        assertNotNull(d.trends());
+        assertEquals(8, d.trends().weekLabels().size());
+        assertEquals(8, d.trends().newRequests().size());
+        assertEquals(8, d.trends().completed().size());
+        assertEquals(8, d.trends().pagesDelivered().size());
+        String thisMonday = LocalDate.now(ZoneId.of("America/Chicago"))
+                .with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).toString();
+        assertEquals(thisMonday, d.trends().weekLabels().get(7));
     }
 }

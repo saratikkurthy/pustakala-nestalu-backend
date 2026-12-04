@@ -10,6 +10,7 @@ import com.sarat.bookrequest.dto.BulkUpdateRequest;
 import com.sarat.bookrequest.dto.CreateBookFileRequest;
 import com.sarat.bookrequest.dto.CreateBookRequestRequest;
 import com.sarat.bookrequest.dto.DashboardResponse;
+import com.sarat.bookrequest.dto.HeatmapDayResponse;
 import com.sarat.bookrequest.dto.ImportResultResponse;
 import com.sarat.bookrequest.dto.MergeRequestsRequest;
 import com.sarat.bookrequest.dto.MergeSuggestionResponse;
@@ -42,6 +43,7 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.YearMonth;
@@ -49,6 +51,8 @@ import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.time.temporal.ChronoUnit;
+import java.time.temporal.TemporalAdjusters;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -589,6 +593,143 @@ public class BookRequestService {
         return pagesDeltaSum(events);
     }
 
+    /**
+     * [start, end) of an America/Chicago date range as server-local
+     * LocalDateTime bounds, matching how event createdAt values are
+     * stored (LocalDateTime.now() in the JVM's zone). Each bound is
+     * converted independently so multi-day ranges stay correct
+     * across DST changes.
+     */
+    static LocalDateTime[] chicagoRangeWindow(LocalDate startInclusive,
+                                              LocalDate endExclusive) {
+        LocalDateTime from = startInclusive.atStartOfDay(ADMIN_ZONE)
+                .withZoneSameInstant(ZoneId.systemDefault()).toLocalDateTime();
+        LocalDateTime to = endExclusive.atStartOfDay(ADMIN_ZONE)
+                .withZoneSameInstant(ZoneId.systemDefault()).toLocalDateTime();
+        return new LocalDateTime[]{from, to};
+    }
+
+    /** The America/Chicago calendar date of a server-local timestamp. */
+    static LocalDate toChicagoDate(LocalDateTime serverLocal) {
+        return serverLocal.atZone(ZoneId.systemDefault())
+                .withZoneSameInstant(ADMIN_ZONE).toLocalDate();
+    }
+
+    /** Monday of the week containing the given date. */
+    static LocalDate mondayOf(LocalDate date) {
+        return date.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
+    }
+
+    /** Week bucket (0-based) of a Chicago date relative to the first
+     *  Monday, or -1 when outside the 8-week trend window. */
+    private static int trendWeekIndex(LocalDate chicagoDate, LocalDate firstMonday) {
+        long weeks = ChronoUnit.WEEKS.between(firstMonday, mondayOf(chicagoDate));
+        return weeks < 0 || weeks >= 8 ? -1 : (int) weeks;
+    }
+
+    /**
+     * Weekly KPI trends over 8 Monday-start weeks beginning at
+     * firstMonday: new requests by request date, completions by
+     * completed date, pages delivered by PAGES_UPDATED event deltas.
+     * All bucketing is by America/Chicago calendar date; timestamps
+     * with no date (or events with no createdAt) are skipped.
+     */
+    static DashboardResponse.Trends buildTrends(List<BookRequest> requests,
+                                                List<RequestEvent> events,
+                                                LocalDate firstMonday) {
+        List<String> labels = new ArrayList<>();
+        long[] newCounts = new long[8];
+        long[] completedCounts = new long[8];
+        long[] pageCounts = new long[8];
+        for (int i = 0; i < 8; i++) {
+            labels.add(firstMonday.plusWeeks(i).toString());
+        }
+        if (requests != null) {
+            for (BookRequest r : requests) {
+                if (r.getRequestDate() != null) {
+                    int idx = trendWeekIndex(toChicagoDate(r.getRequestDate()), firstMonday);
+                    if (idx >= 0) {
+                        newCounts[idx]++;
+                    }
+                }
+                if (r.getStatus() == RequestStatus.COMPLETED
+                        && r.getCompletedDate() != null) {
+                    int idx = trendWeekIndex(toChicagoDate(r.getCompletedDate()), firstMonday);
+                    if (idx >= 0) {
+                        completedCounts[idx]++;
+                    }
+                }
+            }
+        }
+        if (events != null) {
+            for (RequestEvent e : events) {
+                if (!"PAGES_UPDATED".equals(e.getEventType())
+                        || e.getCreatedAt() == null) {
+                    continue;
+                }
+                Integer delta = parsePagesDelta(e.getDescription());
+                if (delta == null) {
+                    continue;
+                }
+                int idx = trendWeekIndex(toChicagoDate(e.getCreatedAt()), firstMonday);
+                if (idx >= 0) {
+                    pageCounts[idx] += delta;
+                }
+            }
+        }
+        return new DashboardResponse.Trends(
+                labels,
+                boxedList(newCounts),
+                boxedList(completedCounts),
+                boxedList(pageCounts));
+    }
+
+    private static List<Long> boxedList(long[] values) {
+        List<Long> list = new ArrayList<>(values.length);
+        for (long v : values) {
+            list.add(v);
+        }
+        return list;
+    }
+
+    /**
+     * Activity heatmap: pages delivered per America/Chicago day for
+     * the last {@code days} days ending today (default 182, clamped
+     * to 30–366), zero-filled, oldest first.
+     */
+    @Transactional(readOnly = true)
+    public List<HeatmapDayResponse> activityHeatmap(Integer daysParam) {
+        int days = daysParam == null ? 182
+                : Math.max(30, Math.min(366, daysParam));
+        LocalDate today = LocalDate.now(ADMIN_ZONE);
+        LocalDate start = today.minusDays(days - 1L);
+        LocalDateTime[] window = chicagoRangeWindow(start, today.plusDays(1));
+        List<RequestEvent> events = eventRepository
+                .findByEventTypeAndCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtAsc(
+                        "PAGES_UPDATED", window[0], window[1]);
+        Map<LocalDate, Long> sums = new HashMap<>();
+        if (events != null) {
+            for (RequestEvent e : events) {
+                if (e.getCreatedAt() == null
+                        || !"PAGES_UPDATED".equals(e.getEventType())) {
+                    continue;
+                }
+                Integer delta = parsePagesDelta(e.getDescription());
+                if (delta == null) {
+                    continue;
+                }
+                sums.merge(toChicagoDate(e.getCreatedAt()), (long) delta, Long::sum);
+            }
+        }
+        List<HeatmapDayResponse> result = new ArrayList<>(days);
+        for (int i = 0; i < days; i++) {
+            LocalDate date = start.plusDays(i);
+            result.add(new HeatmapDayResponse(
+                    date.toString(), sums.getOrDefault(date, 0L)));
+        }
+        return result;
+    }
+
     /** The daily page-delivery target, or null when none is set. */
     @Transactional(readOnly = true)
     public Integer getDailyTargetPages() {
@@ -775,24 +916,45 @@ public class BookRequestService {
      *  recent requests and a 6-month trend. */
     @Transactional(readOnly = true)
     public DashboardResponse dashboard() {
+        return dashboard(null, null);
+    }
+
+    /**
+     * Admin dashboard, optionally scoped to a request-date range
+     * [from, to] (either bound may be null). When a range is given,
+     * the period aggregates — status counts, totals, pages
+     * requested/delivered, completion percents, per-user summary,
+     * monthly series, category/language counts, average completion
+     * time and recent requests — cover only requests whose request
+     * date falls in the range. Current-state figures (pending pages,
+     * overdue, due this week, updated today, stale, waiting longest,
+     * forecast, daily target, weekly trends) always reflect the
+     * whole queue regardless of range.
+     */
+    @Transactional(readOnly = true)
+    public DashboardResponse dashboard(LocalDate from, LocalDate to) {
         List<BookRequest> all = requestRepository.findAll().stream()
                 .filter(r -> !r.isDeleted())
                 .toList();
-        long pagesRequested = all.stream()
+        boolean ranged = from != null || to != null;
+        List<BookRequest> scoped = ranged
+                ? all.stream().filter(r -> inRange(r, from, to)).toList()
+                : all;
+        long pagesRequested = scoped.stream()
                 .mapToLong(r -> r.getPagesRequested() == null ? 0 : r.getPagesRequested())
                 .sum();
         // Pages count toward delivered totals only when the book is
         // marked COMPLETED (OCR/in-progress pages don't count yet).
-        long pagesDelivered = completedPagesDelivered(all);
-        long total = all.size();
-        long completedCount = countStatus(all, RequestStatus.COMPLETED);
+        long pagesDelivered = completedPagesDelivered(scoped);
+        long total = scoped.size();
+        long completedCount = countStatus(scoped, RequestStatus.COMPLETED);
         int completionPercent = total == 0 ? 0
                 : (int) Math.round(completedCount * 100.0 / total);
         int pagesPercent = pagesRequested == 0 ? 0
                 : (int) Math.round(pagesDelivered * 100.0 / pagesRequested);
 
         // Per-user summary (every user, even with zero requests).
-        Map<Long, List<BookRequest>> byUser = all.stream()
+        Map<Long, List<BookRequest>> byUser = scoped.stream()
                 .collect(Collectors.groupingBy(r -> r.getUser().getId()));
         List<DashboardResponse.UserSummary> users = userRepository
                 .findAllByOrderByCreatedAtAsc().stream()
@@ -813,15 +975,29 @@ public class BookRequestService {
                 })
                 .toList();
 
-        // Last 6 calendar months (by request date), oldest first.
+        // Monthly trend (by request date), oldest first. Without a
+        // range: the last 6 calendar months. With a range: the
+        // months overlapping the range (at most the last 12 of them).
         List<DashboardResponse.MonthCount> monthly = new ArrayList<>();
         List<DashboardResponse.MonthPages> monthlyPages = new ArrayList<>();
         YearMonth current = YearMonth.now();
         DateTimeFormatter monthFmt = DateTimeFormatter.ofPattern("yyyy-MM");
-        for (int i = 5; i >= 0; i--) {
-            YearMonth ym = current.minusMonths(i);
-            List<BookRequest> inMonth = all.stream()
-                    .filter(r -> YearMonth.from(r.getRequestDate()).equals(ym))
+        YearMonth endYm = ranged && to != null ? YearMonth.from(to) : current;
+        YearMonth startYm;
+        if (!ranged) {
+            startYm = current.minusMonths(5);
+        } else if (from != null) {
+            startYm = YearMonth.from(from);
+            if (startYm.isBefore(endYm.minusMonths(11))) {
+                startYm = endYm.minusMonths(11);
+            }
+        } else {
+            startYm = endYm.minusMonths(5);
+        }
+        for (YearMonth ym = startYm; !ym.isAfter(endYm); ym = ym.plusMonths(1)) {
+            final YearMonth month = ym;
+            List<BookRequest> inMonth = scoped.stream()
+                    .filter(r -> YearMonth.from(r.getRequestDate()).equals(month))
                     .toList();
             monthly.add(new DashboardResponse.MonthCount(ym.format(monthFmt), inMonth.size()));
             monthlyPages.add(new DashboardResponse.MonthPages(
@@ -832,7 +1008,7 @@ public class BookRequestService {
         }
 
         // Average days from request to completion (completed with a date).
-        Double avgCompletionDays = all.stream()
+        Double avgCompletionDays = scoped.stream()
                 .filter(r -> r.getStatus() == RequestStatus.COMPLETED
                         && r.getCompletedDate() != null)
                 .mapToLong(r -> java.time.Duration.between(
@@ -909,7 +1085,7 @@ public class BookRequestService {
                 .toList());
 
         // Requests by category (blank category counts as "Other").
-        Map<String, List<BookRequest>> byCategory = all.stream()
+        Map<String, List<BookRequest>> byCategory = scoped.stream()
                 .collect(Collectors.groupingBy(r -> r.getCategory() == null
                         || r.getCategory().isBlank() ? "Other" : r.getCategory().trim()));
         List<DashboardResponse.CategoryCount> categoryCounts = byCategory.entrySet().stream()
@@ -922,7 +1098,7 @@ public class BookRequestService {
                 .toList();
 
         // Requests by book language (blank language counts as "Other").
-        Map<String, List<BookRequest>> byLanguage = all.stream()
+        Map<String, List<BookRequest>> byLanguage = scoped.stream()
                 .collect(Collectors.groupingBy(r -> r.getLanguage() == null
                         || r.getLanguage().isBlank() ? "Other" : r.getLanguage().trim()));
         List<DashboardResponse.LanguageCount> languageCounts = byLanguage.entrySet().stream()
@@ -934,8 +1110,16 @@ public class BookRequestService {
                         DashboardResponse.LanguageCount::total).reversed())
                 .toList();
 
-        List<AdminBookRequestResponse> recent = toAdminResponses(requestRepository
-                .findTop8ByDeletedFalseOrderByCreatedAtDesc());
+        List<AdminBookRequestResponse> recent = ranged
+                ? toAdminResponses(scoped.stream()
+                        .sorted(java.util.Comparator.comparing(
+                                BookRequest::getCreatedAt,
+                                java.util.Comparator.nullsLast(
+                                        java.util.Comparator.reverseOrder())))
+                        .limit(8)
+                        .toList())
+                : toAdminResponses(requestRepository
+                        .findTop8ByDeletedFalseOrderByCreatedAtDesc());
 
         // Queue completion forecast: delivery pace over the last 30 days
         // (pages of books COMPLETED in that window / 30) vs pending pages.
@@ -946,13 +1130,22 @@ public class BookRequestService {
         DashboardResponse.Forecast forecast = new DashboardResponse.Forecast(
                 pagesPerDay, pendingPages, estimatedClearDate);
 
+        // Weekly KPI trends: last 8 Monday-start weeks (Chicago).
+        LocalDate firstMonday = mondayOf(LocalDate.now(ADMIN_ZONE)).minusWeeks(7);
+        LocalDateTime[] trendWindow = chicagoRangeWindow(
+                firstMonday, firstMonday.plusWeeks(8));
+        List<RequestEvent> trendEvents = eventRepository
+                .findByEventTypeAndCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtAsc(
+                        "PAGES_UPDATED", trendWindow[0], trendWindow[1]);
+        DashboardResponse.Trends trends = buildTrends(all, trendEvents, firstMonday);
+
         return new DashboardResponse(
                 total,
-                countStatus(all, RequestStatus.NEW),
-                countStatus(all, RequestStatus.IN_PROGRESS),
-                countStatus(all, RequestStatus.OCR),
+                countStatus(scoped, RequestStatus.NEW),
+                countStatus(scoped, RequestStatus.IN_PROGRESS),
+                countStatus(scoped, RequestStatus.OCR),
                 completedCount,
-                countStatus(all, RequestStatus.REJECTED),
+                countStatus(scoped, RequestStatus.REJECTED),
                 pagesRequested,
                 pagesDelivered,
                 userRepository.count(),
@@ -976,7 +1169,21 @@ public class BookRequestService {
                 languageCounts,
                 forecast,
                 getDailyTargetPages(),
-                pagesDeliveredToday());
+                pagesDeliveredToday(),
+                from,
+                to,
+                trends);
+    }
+
+    /** True when the request's request date falls in [from, to]
+     *  (either bound may be null for an open end). */
+    private static boolean inRange(BookRequest r, LocalDate from, LocalDate to) {
+        if (r.getRequestDate() == null) {
+            return false;
+        }
+        LocalDate date = r.getRequestDate().toLocalDate();
+        return (from == null || !date.isBefore(from))
+                && (to == null || !date.isAfter(to));
     }
 
     /**
