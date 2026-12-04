@@ -35,7 +35,10 @@ public record AdminBookRequestResponse(
         List<String> sameBookUsers,
         String language,
         String generatedBookName,
-        Long mergedIntoId
+        Long mergedIntoId,
+        Long assigneeId,
+        String assigneeName,
+        List<BookFileResponse> files
 ) {
     public static AdminBookRequestResponse from(BookRequest request) {
         return from(request, 0, List.of());
@@ -50,6 +53,16 @@ public record AdminBookRequestResponse(
                                                 List<ProgressPoint> progressPoints,
                                                 int sameBookCount,
                                                 List<String> sameBookUsers) {
+        return from(request, noteCount, progressPoints, sameBookCount, sameBookUsers,
+                null, List.of());
+    }
+
+    public static AdminBookRequestResponse from(BookRequest request, long noteCount,
+                                                List<ProgressPoint> progressPoints,
+                                                int sameBookCount,
+                                                List<String> sameBookUsers,
+                                                String assigneeName,
+                                                List<BookFileResponse> files) {
         return new AdminBookRequestResponse(
                 request.getId(),
                 request.getUser().getId(),
@@ -79,7 +92,10 @@ public record AdminBookRequestResponse(
                 sameBookUsers == null ? List.of() : sameBookUsers,
                 request.getLanguage(),
                 request.getGeneratedBookName(),
-                request.getMergedIntoId()
+                request.getMergedIntoId(),
+                request.getAssigneeId(),
+                assigneeName,
+                files == null ? List.of() : files
         );
     }
 }

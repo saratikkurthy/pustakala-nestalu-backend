@@ -12,4 +12,8 @@ public interface RequestNoteRepository extends JpaRepository<RequestNote, Long> 
     long countByRequestId(Long requestId);
 
     List<RequestNote> findByRequestIdIn(List<Long> requestIds);
+
+    /** Notes whose text contains the query (case-insensitive) — backs
+     *  the admin "search inside notes" lookup. */
+    List<RequestNote> findByTextContainingIgnoreCase(String text);
 }

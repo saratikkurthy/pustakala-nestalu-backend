@@ -30,7 +30,10 @@ public record BookRequestResponse(
         Integer queuePosition,
         String language,
         String generatedBookName,
-        Long mergedIntoId
+        Long mergedIntoId,
+        Long assigneeId,
+        String assigneeName,
+        List<BookFileResponse> files
 ) {
     public static BookRequestResponse from(BookRequest request) {
         return from(request, 0, List.of());
@@ -44,6 +47,14 @@ public record BookRequestResponse(
     public static BookRequestResponse from(BookRequest request, long noteCount,
                                            List<ProgressPoint> progressPoints,
                                            Integer queuePosition) {
+        return from(request, noteCount, progressPoints, queuePosition, null, List.of());
+    }
+
+    public static BookRequestResponse from(BookRequest request, long noteCount,
+                                           List<ProgressPoint> progressPoints,
+                                           Integer queuePosition,
+                                           String assigneeName,
+                                           List<BookFileResponse> files) {
         return new BookRequestResponse(
                 request.getId(),
                 request.getPersonName(),
@@ -68,7 +79,10 @@ public record BookRequestResponse(
                 queuePosition,
                 request.getLanguage(),
                 request.getGeneratedBookName(),
-                request.getMergedIntoId()
+                request.getMergedIntoId(),
+                request.getAssigneeId(),
+                assigneeName,
+                files == null ? List.of() : files
         );
     }
 }

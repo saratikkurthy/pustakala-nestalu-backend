@@ -2,14 +2,18 @@ package com.sarat.bookrequest.controller;
 
 import com.sarat.bookrequest.dto.AdminBookRequestResponse;
 import com.sarat.bookrequest.dto.AdminCreateBookRequestRequest;
+import com.sarat.bookrequest.dto.AssignRequest;
+import com.sarat.bookrequest.dto.BookFileResponse;
 import com.sarat.bookrequest.dto.BookLinkRequest;
 import com.sarat.bookrequest.dto.BulkUpdateRequest;
 import com.sarat.bookrequest.dto.CompletedDateRequest;
+import com.sarat.bookrequest.dto.CreateBookFileRequest;
 import com.sarat.bookrequest.dto.CreateNoteRequest;
 import com.sarat.bookrequest.dto.GeneratedBookNameRequest;
 import com.sarat.bookrequest.dto.ImportResultResponse;
 import com.sarat.bookrequest.dto.MergeRequestsRequest;
 import com.sarat.bookrequest.dto.NoteResponse;
+import com.sarat.bookrequest.dto.NoteSearchResponse;
 import com.sarat.bookrequest.dto.PagesDeliveredRequest;
 import com.sarat.bookrequest.dto.PriorityRequest;
 import com.sarat.bookrequest.dto.RequestEventResponse;
@@ -30,6 +34,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
@@ -111,6 +116,38 @@ public class AdminRequestController {
             @PathVariable Long id, @Valid @RequestBody BookLinkRequest request) {
         return ResponseEntity.ok(
                 requestService.updateBookLink(id, request.bookLink()));
+    }
+
+    /** Assign a book to a staff member (ADMIN/HELPER), or clear with null. */
+    @PatchMapping("/{id}/assign")
+    public ResponseEntity<AdminBookRequestResponse> assignRequest(
+            @PathVariable Long id, @RequestBody AssignRequest request) {
+        return ResponseEntity.ok(
+                requestService.assignRequest(id, request.assigneeId()));
+    }
+
+    /** Attach a file/link to a book (e.g. Part 1 / Part 2 of a large book). */
+    @PostMapping("/{id}/files")
+    public ResponseEntity<BookFileResponse> addBookFile(
+            @PathVariable Long id, @Valid @RequestBody CreateBookFileRequest request) {
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(requestService.addBookFile(id, request));
+    }
+
+    /** Remove a file/link from a book. */
+    @DeleteMapping("/{id}/files/{fileId}")
+    public ResponseEntity<Void> deleteBookFile(
+            @PathVariable Long id, @PathVariable Long fileId) {
+        requestService.deleteBookFile(id, fileId);
+        return ResponseEntity.noContent().build();
+    }
+
+    /** Search inside notes: ids of requests whose notes contain the text. */
+    @GetMapping("/search-notes")
+    public ResponseEntity<NoteSearchResponse> searchNotes(
+            @RequestParam(name = "q", required = false) String query) {
+        return ResponseEntity.ok(
+                new NoteSearchResponse(requestService.searchNotes(query)));
     }
 
     /** Bulk update: set status / pages delivered / priority on many requests. */

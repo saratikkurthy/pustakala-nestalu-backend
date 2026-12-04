@@ -1,6 +1,8 @@
 package com.sarat.bookrequest.service;
 
+import com.sarat.bookrequest.model.BookFile;
 import com.sarat.bookrequest.model.BookRequest;
+import com.sarat.bookrequest.repository.BookFileRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -15,6 +17,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.List;
 
 /**
  * Sends notification emails (completion, status change, admin note).
@@ -34,15 +37,18 @@ public class EmailService {
     private final ObjectProvider<JavaMailSender> mailSenderProvider;
     private final String fromAddress;
     private final String brevoApiKey;
+    private final BookFileRepository fileRepository;
     private final HttpClient httpClient;
 
     public EmailService(ObjectProvider<JavaMailSender> mailSenderProvider,
                         @Value("${app.mail.from:}") String fromAddress,
-                        @Value("${app.mail.brevo-api-key:}") String brevoApiKey) {
+                        @Value("${app.mail.brevo-api-key:}") String brevoApiKey,
+                        BookFileRepository fileRepository) {
         this.mailSenderProvider = mailSenderProvider;
         // Trim: env vars pasted into dashboards often carry stray spaces.
         this.fromAddress = fromAddress == null ? null : fromAddress.trim();
         this.brevoApiKey = brevoApiKey == null ? null : brevoApiKey.trim();
+        this.fileRepository = fileRepository;
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(10))
                 .build();
@@ -227,6 +233,15 @@ public class EmailService {
                     .append("\" has been completed on Pustakala Nestalu.\n");
             if (request.getBookLink() != null && !request.getBookLink().isBlank()) {
                 body.append("\nBook link: ").append(request.getBookLink()).append("\n");
+            }
+            // Attached files (Part 1 / Part 2 / ...), oldest first.
+            List<BookFile> files = request.getId() == null ? null
+                    : fileRepository.findByRequestIdOrderByCreatedAtAsc(request.getId());
+            if (files != null) {
+                for (BookFile file : files) {
+                    body.append("\n").append(file.getLabel()).append(": ")
+                            .append(file.getUrl()).append("\n");
+                }
             }
             if (request.getGeneratedBookName() != null
                     && !request.getGeneratedBookName().isBlank()) {

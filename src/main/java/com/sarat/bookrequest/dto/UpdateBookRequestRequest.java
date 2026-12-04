@@ -28,8 +28,22 @@ public record UpdateBookRequestRequest(
         @Size(max = 1000, message = "coverImageUrl must be at most 1000 characters") String coverImageUrl,
         @Size(max = 80, message = "category must be at most 80 characters") String category,
         @Size(max = 80, message = "language must be at most 80 characters") String language,
-        @Size(max = 255, message = "generatedBookName must be at most 255 characters") String generatedBookName
+        @Size(max = 255, message = "generatedBookName must be at most 255 characters") String generatedBookName,
+        Long assigneeId
 ) {
+    /** Pre-assigneeId signature kept for existing call sites. */
+    public UpdateBookRequestRequest(String personName, String email, String bookTitle,
+                                    Integer pagesRequested, Integer pagesDelivered,
+                                    String bookLink, String notes, LocalDate requestDate,
+                                    RequestStatus status, LocalDate completedDate,
+                                    Boolean priority, LocalDate dueDate,
+                                    String coverImageUrl, String category, String language,
+                                    String generatedBookName) {
+        this(personName, email, bookTitle, pagesRequested, pagesDelivered, bookLink,
+                notes, requestDate, status, completedDate, priority, dueDate,
+                coverImageUrl, category, language, generatedBookName, null);
+    }
+
     /** Pre-generatedBookName signature kept for existing call sites. */
     public UpdateBookRequestRequest(String personName, String email, String bookTitle,
                                     Integer pagesRequested, Integer pagesDelivered,
@@ -39,7 +53,7 @@ public record UpdateBookRequestRequest(
                                     String coverImageUrl, String category, String language) {
         this(personName, email, bookTitle, pagesRequested, pagesDelivered, bookLink,
                 notes, requestDate, status, completedDate, priority, dueDate,
-                coverImageUrl, category, language, null);
+                coverImageUrl, category, language, null, null);
     }
 
     /** Pre-language signature kept for existing call sites. */
@@ -51,6 +65,6 @@ public record UpdateBookRequestRequest(
                                     String coverImageUrl, String category) {
         this(personName, email, bookTitle, pagesRequested, pagesDelivered, bookLink,
                 notes, requestDate, status, completedDate, priority, dueDate,
-                coverImageUrl, category, null, null);
+                coverImageUrl, category, null, null, null);
     }
 }

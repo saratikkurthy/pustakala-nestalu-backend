@@ -2,8 +2,10 @@ package com.sarat.bookrequest.service;
 
 import com.sarat.bookrequest.dto.AdminBookRequestResponse;
 import com.sarat.bookrequest.dto.AdminCreateBookRequestRequest;
+import com.sarat.bookrequest.dto.BookFileResponse;
 import com.sarat.bookrequest.dto.BookRequestResponse;
 import com.sarat.bookrequest.dto.BulkUpdateRequest;
+import com.sarat.bookrequest.dto.CreateBookFileRequest;
 import com.sarat.bookrequest.dto.CreateBookRequestRequest;
 import com.sarat.bookrequest.dto.MergeRequestsRequest;
 import com.sarat.bookrequest.dto.ProgressPoint;
@@ -12,15 +14,19 @@ import com.sarat.bookrequest.dto.UpdateBookRequestRequest;
 import com.sarat.bookrequest.exception.BadRequestException;
 import com.sarat.bookrequest.exception.NotFoundException;
 import com.sarat.bookrequest.model.AppUser;
+import com.sarat.bookrequest.model.BookFile;
 import com.sarat.bookrequest.model.BookRequest;
 import com.sarat.bookrequest.model.RequestEvent;
+import com.sarat.bookrequest.model.RequestNote;
 import com.sarat.bookrequest.model.RequestStatus;
 import com.sarat.bookrequest.model.Role;
 import com.sarat.bookrequest.repository.AppUserRepository;
+import com.sarat.bookrequest.repository.BookFileRepository;
 import com.sarat.bookrequest.repository.BookRequestRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -65,6 +71,9 @@ class BookRequestServiceTest {
 
     @Mock
     private NotificationService notificationService;
+
+    @Mock
+    private BookFileRepository fileRepository;
 
     @InjectMocks
     private BookRequestService requestService;
@@ -1455,5 +1464,152 @@ class BookRequestServiceTest {
         assertNotNull(d.forecast());
         assertEquals(0.0, d.forecast().pagesPerDay(), 0.001);
         assertNull(d.forecast().estimatedClearDate());
+    }
+
+    @Test
+    void assignRequest_toHelper_setsAssigneeAndLogsEvent() {
+        BookRequest request = sampleRequest(300);
+        ReflectionTestUtils.setField(request, "id", 1L);
+        AppUser helper = new AppUser("kiran", "Kiran Helper",
+                "kiran@example.com", "hash", Role.HELPER);
+        ReflectionTestUtils.setField(helper, "id", 9L);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+        when(userRepository.findById(9L)).thenReturn(Optional.of(helper));
+
+        var result = requestService.assignRequest(1L, 9L);
+
+        assertEquals(9L, request.getAssigneeId());
+        assertEquals(9L, result.assigneeId());
+        assertEquals("Kiran Helper", result.assigneeName());
+        ArgumentCaptor<RequestEvent> captor = ArgumentCaptor.forClass(RequestEvent.class);
+        verify(eventRepository).save(captor.capture());
+        assertEquals("EDITED", captor.getValue().getEventType());
+        assertEquals("Assigned to Kiran Helper", captor.getValue().getDescription());
+    }
+
+    @Test
+    void assignRequest_toPlainUser_rejected() {
+        BookRequest request = sampleRequest(300);
+        ReflectionTestUtils.setField(request, "id", 1L);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+        // `user` from setUp has role USER and id 7.
+        when(userRepository.findById(7L)).thenReturn(Optional.of(user));
+
+        assertThrows(BadRequestException.class,
+                () -> requestService.assignRequest(1L, 7L));
+        assertNull(request.getAssigneeId());
+    }
+
+    @Test
+    void assignRequest_unknownUser_rejected() {
+        BookRequest request = sampleRequest(300);
+        ReflectionTestUtils.setField(request, "id", 1L);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+        when(userRepository.findById(404L)).thenReturn(Optional.empty());
+
+        assertThrows(BadRequestException.class,
+                () -> requestService.assignRequest(1L, 404L));
+        assertNull(request.getAssigneeId());
+    }
+
+    @Test
+    void assignRequest_null_clearsAssignment() {
+        BookRequest request = sampleRequest(300);
+        ReflectionTestUtils.setField(request, "id", 1L);
+        request.setAssigneeId(9L);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+
+        var result = requestService.assignRequest(1L, null);
+
+        assertNull(request.getAssigneeId());
+        assertNull(result.assigneeId());
+        ArgumentCaptor<RequestEvent> captor = ArgumentCaptor.forClass(RequestEvent.class);
+        verify(eventRepository).save(captor.capture());
+        assertEquals("Assignment cleared", captor.getValue().getDescription());
+    }
+
+    @Test
+    void addBookFile_blankLabel_defaultsToFileAndLogsEvent() {
+        BookRequest request = sampleRequest(300);
+        ReflectionTestUtils.setField(request, "id", 1L);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+        when(fileRepository.save(any(BookFile.class))).thenAnswer(invocation -> {
+            BookFile file = invocation.getArgument(0);
+            ReflectionTestUtils.setField(file, "id", 55L);
+            return file;
+        });
+
+        BookFileResponse result = requestService.addBookFile(1L,
+                new CreateBookFileRequest(" ", "https://example.com/part1.pdf"));
+
+        assertEquals(55L, result.id());
+        assertEquals("File", result.label());
+        assertEquals("https://example.com/part1.pdf", result.url());
+        ArgumentCaptor<RequestEvent> captor = ArgumentCaptor.forClass(RequestEvent.class);
+        verify(eventRepository).save(captor.capture());
+        assertEquals("Book file added: File", captor.getValue().getDescription());
+    }
+
+    @Test
+    void addBookFile_blankUrl_rejected() {
+        BookRequest request = sampleRequest(300);
+        ReflectionTestUtils.setField(request, "id", 1L);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+
+        assertThrows(BadRequestException.class,
+                () -> requestService.addBookFile(1L,
+                        new CreateBookFileRequest("Part 1", "  ")));
+    }
+
+    @Test
+    void deleteBookFile_wrongRequest_rejected() {
+        BookRequest request = sampleRequest(300);
+        ReflectionTestUtils.setField(request, "id", 1L);
+        BookFile other = new BookFile(2L, "Part 1", "https://example.com/p1.pdf");
+        ReflectionTestUtils.setField(other, "id", 55L);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+        when(fileRepository.findById(55L)).thenReturn(Optional.of(other));
+
+        assertThrows(NotFoundException.class,
+                () -> requestService.deleteBookFile(1L, 55L));
+    }
+
+    @Test
+    void deleteBookFile_removesAndLogsEvent() {
+        BookRequest request = sampleRequest(300);
+        ReflectionTestUtils.setField(request, "id", 1L);
+        BookFile file = new BookFile(1L, "Part 1", "https://example.com/p1.pdf");
+        ReflectionTestUtils.setField(file, "id", 55L);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+        when(fileRepository.findById(55L)).thenReturn(Optional.of(file));
+
+        requestService.deleteBookFile(1L, 55L);
+
+        verify(fileRepository).delete(file);
+        ArgumentCaptor<RequestEvent> captor = ArgumentCaptor.forClass(RequestEvent.class);
+        verify(eventRepository).save(captor.capture());
+        assertEquals("Book file removed: Part 1", captor.getValue().getDescription());
+    }
+
+    @Test
+    void searchNotes_returnsDistinctRequestIds() {
+        RequestNote first = new RequestNote(3L, "ram", "Ram Kumar",
+                "Scanning in progress");
+        RequestNote second = new RequestNote(3L, "admin", "Admin",
+                "OCR pending after scanning");
+        RequestNote third = new RequestNote(5L, "ram", "Ram Kumar",
+                "Scanning scheduled");
+        when(noteRepository.findByTextContainingIgnoreCase("scanning"))
+                .thenReturn(List.of(first, second, third));
+
+        var ids = requestService.searchNotes("scanning");
+
+        assertEquals(List.of(3L, 5L), ids);
+    }
+
+    @Test
+    void searchNotes_blankQuery_returnsEmpty() {
+        assertEquals(List.of(), requestService.searchNotes("  "));
+        assertEquals(List.of(), requestService.searchNotes(null));
     }
 }

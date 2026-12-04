@@ -3,6 +3,7 @@ package com.sarat.bookrequest.service;
 import com.sarat.bookrequest.exception.BadRequestException;
 import com.sarat.bookrequest.model.AdminNotification;
 import com.sarat.bookrequest.model.AppUser;
+import com.sarat.bookrequest.model.BookFile;
 import com.sarat.bookrequest.model.BookRequest;
 import com.sarat.bookrequest.model.RequestEvent;
 import com.sarat.bookrequest.model.RequestNote;
@@ -10,6 +11,7 @@ import com.sarat.bookrequest.model.RequestStatus;
 import com.sarat.bookrequest.model.Role;
 import com.sarat.bookrequest.repository.AdminNotificationRepository;
 import com.sarat.bookrequest.repository.AppUserRepository;
+import com.sarat.bookrequest.repository.BookFileRepository;
 import com.sarat.bookrequest.repository.BookRequestRepository;
 import com.sarat.bookrequest.repository.RequestEventRepository;
 import com.sarat.bookrequest.repository.RequestNoteRepository;
@@ -55,6 +57,9 @@ class BackupServiceTest {
 
     @Mock
     private AdminNotificationRepository notificationRepository;
+
+    @Mock
+    private BookFileRepository fileRepository;
 
     @Mock
     private PasswordEncoder passwordEncoder;
@@ -205,5 +210,77 @@ class BackupServiceTest {
         assertThrows(BadRequestException.class,
                 () -> backupService.restoreBackup(
                         "{\"exportedAt\":\"2026-12-04T10:00:00\",\"users\":[]}"));
+    }
+
+    @Test
+    void buildBackupJson_includesBookFiles() {
+        AppUser user = new AppUser("ram", "Ram Kumar", "ram@example.com", "h", Role.USER);
+        ReflectionTestUtils.setField(user, "id", 7L);
+        BookRequest request = new BookRequest(user, "Ram Kumar", "ram@example.com",
+                "Gitagovinda", 300, null, null);
+        ReflectionTestUtils.setField(request, "id", 3L);
+        request.setAssigneeId(9L);
+        BookFile file = new BookFile(3L, "Part 1", "https://example.com/p1.pdf");
+        ReflectionTestUtils.setField(file, "id", 55L);
+
+        when(userRepository.findAllByOrderByCreatedAtAsc()).thenReturn(List.of(user));
+        when(requestRepository.findAll()).thenReturn(List.of(request));
+        when(noteRepository.findAll()).thenReturn(List.of());
+        when(eventRepository.findAll()).thenReturn(List.of());
+        when(notificationRepository.findAll()).thenReturn(List.of());
+        when(fileRepository.findAll()).thenReturn(List.of(file));
+
+        String json = backupService.buildBackupJson();
+
+        assertTrue(json.contains("\"files\""));
+        assertTrue(json.contains("\"label\" : \"Part 1\""));
+        assertTrue(json.contains("\"url\" : \"https://example.com/p1.pdf\""));
+        assertTrue(json.contains("\"assigneeId\" : 9"));
+    }
+
+    @Test
+    void restoreBackup_restoresBookFilesWithRemappedRequestId() {
+        AppUser existingUser = new AppUser("ram", "Ram Kumar", "ram@example.com",
+                "keep-this-hash", Role.USER);
+        ReflectionTestUtils.setField(existingUser, "id", 7L);
+        String json = """
+                {"exportedAt":"2026-12-04T10:00:00",
+                 "users":[{"id":7,"loginId":"ram","displayName":"Ram Kumar",
+                   "email":"ram@example.com","role":"USER","enabled":true,
+                   "mustChangePassword":false,"createdAt":"2026-12-01T09:00:00"}],
+                 "requests":[{"id":3,"userId":7,"requesterLoginId":"ram",
+                   "personName":"Ram Kumar","email":"ram@example.com",
+                   "bookTitle":"Gitagovinda","requestDate":"2026-12-01T09:00:00",
+                   "pagesRequested":300,"pagesDelivered":0,"bookLink":null,
+                   "notes":null,"status":"NEW","priority":false,
+                   "completedDate":null,"dueDate":null,"coverImageUrl":null,
+                   "category":null,"language":null,"generatedBookName":null,
+                   "deleted":false,"createdAt":"2026-12-01T09:00:00",
+                   "updatedAt":"2026-12-02T09:00:00"}],
+                 "notes":[],"events":[],"notifications":[],
+                 "files":[{"id":55,"requestId":3,"label":"Part 1",
+                   "url":"https://example.com/p1.pdf",
+                   "createdAt":"2026-12-02T10:00:00"}]}
+                """;
+        when(userRepository.findByLoginId("ram")).thenReturn(Optional.of(existingUser));
+        when(userRepository.save(any(AppUser.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(requestRepository.findById(3L)).thenReturn(Optional.empty());
+        when(requestRepository.save(any(BookRequest.class))).thenAnswer(inv -> {
+            BookRequest saved = inv.getArgument(0);
+            ReflectionTestUtils.setField(saved, "id", 99L);
+            return saved;
+        });
+        when(fileRepository.save(any(BookFile.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        var result = backupService.restoreBackup(json);
+
+        assertEquals(1, result.requestsCreated());
+        assertEquals(1, result.files());
+        ArgumentCaptor<BookFile> captor = ArgumentCaptor.forClass(BookFile.class);
+        verify(fileRepository).save(captor.capture());
+        // The file's requestId is remapped to the freshly created request.
+        assertEquals(99L, captor.getValue().getRequestId());
+        assertEquals("Part 1", captor.getValue().getLabel());
+        assertEquals("https://example.com/p1.pdf", captor.getValue().getUrl());
     }
 }

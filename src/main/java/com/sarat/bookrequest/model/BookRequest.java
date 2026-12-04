@@ -84,6 +84,11 @@ public class BookRequest {
     // the work queue and complete automatically with the primary.
     private Long mergedIntoId;
 
+    // Staff member (ADMIN or HELPER user id) this book is assigned to
+    // for scanning/OCR work. Plain column (not a foreign key), null =
+    // unassigned.
+    private Long assigneeId;
+
     @Column(nullable = false, columnDefinition = "boolean not null default false")
     private boolean deleted;
 
@@ -270,6 +275,14 @@ public class BookRequest {
 
     public void setMergedIntoId(Long mergedIntoId) {
         this.mergedIntoId = mergedIntoId;
+    }
+
+    public Long getAssigneeId() {
+        return assigneeId;
+    }
+
+    public void setAssigneeId(Long assigneeId) {
+        this.assigneeId = assigneeId;
     }
 
     public boolean isDeleted() {

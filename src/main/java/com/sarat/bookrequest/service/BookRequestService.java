@@ -3,8 +3,10 @@ package com.sarat.bookrequest.service;
 import com.sarat.bookrequest.dto.ActivityEventResponse;
 import com.sarat.bookrequest.dto.AdminBookRequestResponse;
 import com.sarat.bookrequest.dto.AdminCreateBookRequestRequest;
+import com.sarat.bookrequest.dto.BookFileResponse;
 import com.sarat.bookrequest.dto.BookRequestResponse;
 import com.sarat.bookrequest.dto.BulkUpdateRequest;
+import com.sarat.bookrequest.dto.CreateBookFileRequest;
 import com.sarat.bookrequest.dto.CreateBookRequestRequest;
 import com.sarat.bookrequest.dto.DashboardResponse;
 import com.sarat.bookrequest.dto.ImportResultResponse;
@@ -13,18 +15,21 @@ import com.sarat.bookrequest.dto.NoteResponse;
 import com.sarat.bookrequest.dto.ProgressPoint;
 import com.sarat.bookrequest.dto.RequestEventResponse;
 import com.sarat.bookrequest.dto.RequestSummaryResponse;
+import com.sarat.bookrequest.dto.StaffResponse;
 import com.sarat.bookrequest.dto.UpdateBookRequestRequest;
 import com.sarat.bookrequest.dto.UserUpdateResponse;
 import com.sarat.bookrequest.exception.BadRequestException;
 import com.sarat.bookrequest.exception.ConflictException;
 import com.sarat.bookrequest.exception.NotFoundException;
 import com.sarat.bookrequest.model.AppUser;
+import com.sarat.bookrequest.model.BookFile;
 import com.sarat.bookrequest.model.BookRequest;
 import com.sarat.bookrequest.model.RequestEvent;
 import com.sarat.bookrequest.model.RequestNote;
 import com.sarat.bookrequest.model.RequestStatus;
 import com.sarat.bookrequest.model.Role;
 import com.sarat.bookrequest.repository.AppUserRepository;
+import com.sarat.bookrequest.repository.BookFileRepository;
 import com.sarat.bookrequest.repository.BookRequestRepository;
 import com.sarat.bookrequest.repository.RequestEventRepository;
 import com.sarat.bookrequest.repository.RequestNoteRepository;
@@ -52,19 +57,22 @@ public class BookRequestService {
     private final RequestEventRepository eventRepository;
     private final RequestNoteRepository noteRepository;
     private final NotificationService notificationService;
+    private final BookFileRepository fileRepository;
 
     public BookRequestService(BookRequestRepository requestRepository,
                               AppUserRepository userRepository,
                               EmailService emailService,
                               RequestEventRepository eventRepository,
                               RequestNoteRepository noteRepository,
-                              NotificationService notificationService) {
+                              NotificationService notificationService,
+                              BookFileRepository fileRepository) {
         this.requestRepository = requestRepository;
         this.userRepository = userRepository;
         this.emailService = emailService;
         this.eventRepository = eventRepository;
         this.noteRepository = noteRepository;
         this.notificationService = notificationService;
+        this.fileRepository = fileRepository;
     }
 
     private void logEvent(BookRequest request, String type, String description) {
@@ -155,7 +163,9 @@ public class BookRequestService {
                 noteRepository.countByRequestId(request.getId()),
                 progressPoints(request,
                         eventRepository.findByRequestIdOrderByCreatedAtDesc(request.getId())),
-                queuePositions().get(request.getId()));
+                queuePositions().get(request.getId()),
+                assigneeName(request.getAssigneeId()),
+                filesOf(request.getId()));
     }
 
     private AdminBookRequestResponse toAdminResponse(BookRequest request) {
@@ -166,18 +176,24 @@ public class BookRequestService {
                 progressPoints(request,
                         eventRepository.findByRequestIdOrderByCreatedAtDesc(request.getId())),
                 sameBook.size(),
-                sameBook);
+                sameBook,
+                assigneeName(request.getAssigneeId()),
+                filesOf(request.getId()));
     }
 
     private List<BookRequestResponse> toResponses(List<BookRequest> requests) {
         Map<Long, List<RequestEvent>> events = eventsByRequest(requests);
         Map<Long, Long> counts = noteCounts(requests);
         Map<Long, Integer> positions = queuePositions();
+        Map<Long, String> assignees = assigneeNames(requests);
+        Map<Long, List<BookFileResponse>> files = filesByRequest(requests);
         return requests.stream()
                 .map(r -> BookRequestResponse.from(r,
                         counts.getOrDefault(r.getId(), 0L),
                         progressPoints(r, events.getOrDefault(r.getId(), List.of())),
-                        positions.get(r.getId())))
+                        positions.get(r.getId()),
+                        assignees.get(r.getAssigneeId()),
+                        files.getOrDefault(r.getId(), List.of())))
                 .toList();
     }
 
@@ -185,6 +201,8 @@ public class BookRequestService {
         Map<Long, List<RequestEvent>> events = eventsByRequest(requests);
         Map<Long, Long> counts = noteCounts(requests);
         Map<Long, List<String>> sameBook = sameBookUsersByRequestId();
+        Map<Long, String> assignees = assigneeNames(requests);
+        Map<Long, List<BookFileResponse>> files = filesByRequest(requests);
         return requests.stream()
                 .map(r -> {
                     List<String> others = sameBook.getOrDefault(r.getId(), List.of());
@@ -192,9 +210,63 @@ public class BookRequestService {
                             counts.getOrDefault(r.getId(), 0L),
                             progressPoints(r, events.getOrDefault(r.getId(), List.of())),
                             others.size(),
-                            others);
+                            others,
+                            assignees.get(r.getAssigneeId()),
+                            files.getOrDefault(r.getId(), List.of()));
                 })
                 .toList();
+    }
+
+    /** Display name of the assignee, or null when unassigned/unknown. */
+    private String assigneeName(Long assigneeId) {
+        if (assigneeId == null) {
+            return null;
+        }
+        return userRepository.findById(assigneeId)
+                .map(AppUser::getDisplayName)
+                .orElse(null);
+    }
+
+    /** Assignee display names by user id, resolved in one batch query. */
+    private Map<Long, String> assigneeNames(List<BookRequest> requests) {
+        List<Long> ids = requests.stream()
+                .map(BookRequest::getAssigneeId)
+                .filter(java.util.Objects::nonNull)
+                .distinct()
+                .toList();
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        List<AppUser> users = userRepository.findAllById(ids);
+        if (users == null) {
+            return Map.of();
+        }
+        return users.stream().collect(Collectors.toMap(
+                AppUser::getId, AppUser::getDisplayName, (a, b) -> a));
+    }
+
+    /** Files attached to one request, oldest first. */
+    private List<BookFileResponse> filesOf(Long requestId) {
+        List<BookFile> files = fileRepository.findByRequestIdOrderByCreatedAtAsc(requestId);
+        if (files == null) {
+            return List.of();
+        }
+        return files.stream().map(BookFileResponse::from).toList();
+    }
+
+    /** Files grouped by request id, resolved in one batch query. */
+    private Map<Long, List<BookFileResponse>> filesByRequest(List<BookRequest> requests) {
+        if (requests.isEmpty()) {
+            return Map.of();
+        }
+        List<Long> ids = requests.stream().map(BookRequest::getId).toList();
+        List<BookFile> files = fileRepository.findByRequestIdInOrderByCreatedAtAsc(ids);
+        if (files == null) {
+            return Map.of();
+        }
+        return files.stream().collect(Collectors.groupingBy(
+                BookFile::getRequestId,
+                Collectors.mapping(BookFileResponse::from, Collectors.toList())));
     }
 
     private Map<Long, List<RequestEvent>> eventsByRequest(List<BookRequest> requests) {
@@ -703,6 +775,9 @@ public class BookRequestService {
         request.setGeneratedBookName(dto.generatedBookName() == null
                 || dto.generatedBookName().isBlank()
                 ? null : dto.generatedBookName().trim());
+        Long oldAssigneeId = request.getAssigneeId();
+        AppUser newAssignee = validateAssignee(dto.assigneeId());
+        request.setAssigneeId(dto.assigneeId());
         BookRequest saved = requestRepository.save(request);
         boolean logged = false;
         if (status != oldStatus) {
@@ -728,6 +803,12 @@ public class BookRequestService {
             logEvent(saved, "EDITED", saved.getGeneratedBookName() == null
                     ? "Generated book name cleared"
                     : "Generated book name set to \"" + saved.getGeneratedBookName() + "\"");
+            logged = true;
+        }
+        if (!java.util.Objects.equals(oldAssigneeId, saved.getAssigneeId())) {
+            logEvent(saved, "EDITED", newAssignee == null
+                    ? "Assignment cleared"
+                    : "Assigned to " + newAssignee.getDisplayName());
             logged = true;
         }
         if (!logged) {
@@ -1244,6 +1325,111 @@ public class BookRequestService {
                     : "Book link set to \"" + newLink + "\"");
         }
         return toAdminResponse(saved);
+    }
+
+    /**
+     * Validate an assignee id: the user must exist and be staff (ADMIN
+     * or HELPER) — plain USERs cannot be assigned books. Returns the
+     * user, or null when assigneeId is null (clearing).
+     */
+    private AppUser validateAssignee(Long assigneeId) {
+        if (assigneeId == null) {
+            return null;
+        }
+        AppUser assignee = userRepository.findById(assigneeId)
+                .orElseThrow(() -> new BadRequestException(
+                        "Assignee user not found."));
+        if (assignee.getRole() != Role.ADMIN && assignee.getRole() != Role.HELPER) {
+            throw new BadRequestException(
+                    "Books can only be assigned to an admin or helper user.");
+        }
+        return assignee;
+    }
+
+    /**
+     * Assign a book to a staff member (ADMIN/HELPER) for scanning/OCR
+     * work, or clear the assignment with null.
+     */
+    @Transactional
+    public AdminBookRequestResponse assignRequest(Long id, Long assigneeId) {
+        BookRequest request = getRequest(id);
+        AppUser assignee = validateAssignee(assigneeId);
+        Long oldAssigneeId = request.getAssigneeId();
+        request.setAssigneeId(assigneeId);
+        BookRequest saved = requestRepository.save(request);
+        if (!java.util.Objects.equals(oldAssigneeId, assigneeId)) {
+            logEvent(saved, "EDITED", assignee == null
+                    ? "Assignment cleared"
+                    : "Assigned to " + assignee.getDisplayName());
+        }
+        return toAdminResponse(saved);
+    }
+
+    /** Staff members (ADMIN + HELPER) for the assignee dropdown. */
+    @Transactional(readOnly = true)
+    public List<StaffResponse> listStaff() {
+        List<AppUser> staff = new ArrayList<>();
+        staff.addAll(userRepository.findByRole(Role.ADMIN));
+        staff.addAll(userRepository.findByRole(Role.HELPER));
+        return staff.stream()
+                .sorted(java.util.Comparator.comparing(
+                        AppUser::getDisplayName,
+                        java.util.Comparator.nullsLast(String.CASE_INSENSITIVE_ORDER)))
+                .map(StaffResponse::from)
+                .toList();
+    }
+
+    /**
+     * Attach a file/link to a book (e.g. "Part 1" of a large book, or a
+     * PDF uploaded to Cloudinary). Label defaults to "File".
+     */
+    @Transactional
+    public BookFileResponse addBookFile(Long id, CreateBookFileRequest dto) {
+        BookRequest request = getRequest(id);
+        if (dto.url() == null || dto.url().isBlank()) {
+            throw new BadRequestException("url is required.");
+        }
+        String label = dto.label() == null || dto.label().isBlank()
+                ? "File" : dto.label().trim();
+        BookFile saved = fileRepository.save(
+                new BookFile(request.getId(), label, dto.url().trim()));
+        logEvent(request, "EDITED", "Book file added: " + label);
+        return BookFileResponse.from(saved);
+    }
+
+    /** Remove a file/link from a book. */
+    @Transactional
+    public void deleteBookFile(Long id, Long fileId) {
+        BookRequest request = getRequest(id);
+        BookFile file = fileRepository.findById(fileId)
+                .orElseThrow(() -> new NotFoundException("Book file not found."));
+        if (!request.getId().equals(file.getRequestId())) {
+            throw new NotFoundException("Book file not found.");
+        }
+        fileRepository.delete(file);
+        logEvent(request, "EDITED", "Book file removed: " + file.getLabel());
+    }
+
+    /**
+     * Search inside notes: distinct ids of requests having at least one
+     * note whose text contains the query (case-insensitive). A blank
+     * query matches nothing.
+     */
+    @Transactional(readOnly = true)
+    public List<Long> searchNotes(String query) {
+        if (query == null || query.isBlank()) {
+            return List.of();
+        }
+        List<RequestNote> matches =
+                noteRepository.findByTextContainingIgnoreCase(query.trim());
+        if (matches == null) {
+            return List.of();
+        }
+        return matches.stream()
+                .map(RequestNote::getRequestId)
+                .filter(java.util.Objects::nonNull)
+                .distinct()
+                .toList();
     }
 
     /**

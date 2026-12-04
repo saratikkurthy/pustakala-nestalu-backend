@@ -8,6 +8,7 @@ import com.sarat.bookrequest.dto.RestoreResultResponse;
 import com.sarat.bookrequest.exception.BadRequestException;
 import com.sarat.bookrequest.model.AdminNotification;
 import com.sarat.bookrequest.model.AppUser;
+import com.sarat.bookrequest.model.BookFile;
 import com.sarat.bookrequest.model.BookRequest;
 import com.sarat.bookrequest.model.RequestEvent;
 import com.sarat.bookrequest.model.RequestNote;
@@ -15,6 +16,7 @@ import com.sarat.bookrequest.model.RequestStatus;
 import com.sarat.bookrequest.model.Role;
 import com.sarat.bookrequest.repository.AdminNotificationRepository;
 import com.sarat.bookrequest.repository.AppUserRepository;
+import com.sarat.bookrequest.repository.BookFileRepository;
 import com.sarat.bookrequest.repository.BookRequestRepository;
 import com.sarat.bookrequest.repository.RequestEventRepository;
 import com.sarat.bookrequest.repository.RequestNoteRepository;
@@ -49,6 +51,7 @@ public class BackupService {
     private final RequestNoteRepository noteRepository;
     private final RequestEventRepository eventRepository;
     private final AdminNotificationRepository notificationRepository;
+    private final BookFileRepository fileRepository;
     private final PasswordEncoder passwordEncoder;
 
     public BackupService(AppUserRepository userRepository,
@@ -56,12 +59,14 @@ public class BackupService {
                          RequestNoteRepository noteRepository,
                          RequestEventRepository eventRepository,
                          AdminNotificationRepository notificationRepository,
+                         BookFileRepository fileRepository,
                          PasswordEncoder passwordEncoder) {
         this.userRepository = userRepository;
         this.requestRepository = requestRepository;
         this.noteRepository = noteRepository;
         this.eventRepository = eventRepository;
         this.notificationRepository = notificationRepository;
+        this.fileRepository = fileRepository;
         this.passwordEncoder = passwordEncoder;
     }
 
@@ -83,6 +88,9 @@ public class BackupService {
                 .toList());
         root.put("notifications", notificationRepository.findAll().stream()
                 .map(BackupService::notificationMap)
+                .toList());
+        root.put("files", fileRepository.findAll().stream()
+                .map(BackupService::fileMap)
                 .toList());
         try {
             return new ObjectMapper()
@@ -244,6 +252,34 @@ public class BackupService {
             }
         }
 
+        // Assignee references (backup user ids) remapped to live users.
+        for (JsonNode r : root.get("requests")) {
+            Long backupId = longOrNull(r, "id");
+            Long assigneeBackupId = longOrNull(r, "assigneeId");
+            if (backupId == null || assigneeBackupId == null) {
+                continue;
+            }
+            BookRequest target = requestsByBackupId.get(backupId);
+            if (target == null) {
+                continue;
+            }
+            AppUser assignee = usersByBackupId.get(assigneeBackupId);
+            if (assignee == null) {
+                // Not in this file: keep the id only if that live user
+                // exists and is staff; otherwise clear the assignment.
+                var live = userRepository.findById(assigneeBackupId);
+                if (live.isPresent()
+                        && (live.get().getRole() == Role.ADMIN
+                            || live.get().getRole() == Role.HELPER)) {
+                    assignee = live.get();
+                }
+            }
+            if (assignee != null && assignee.getId() != null) {
+                target.setAssigneeId(assignee.getId());
+                requestRepository.save(target);
+            }
+        }
+
         // ---- Notes (upsert by id, requestId remapped) ----
         int notes = 0;
         for (JsonNode n : root.get("notes")) {
@@ -335,8 +371,41 @@ public class BackupService {
             notifications++;
         }
 
+        // ---- Book files (upsert by id, requestId remapped) ----
+        // Optional section: backups taken before book files existed
+        // simply don't have it.
+        int files = 0;
+        if (isArray(root, "files")) {
+            for (JsonNode f : root.get("files")) {
+                Long requestId = resolveRequestId(longOrNull(f, "requestId"), requestsByBackupId);
+                if (requestId == null) {
+                    continue;
+                }
+                String url = blankToNull(text(f, "url"));
+                if (url == null) {
+                    continue;
+                }
+                Long backupId = longOrNull(f, "id");
+                BookFile file = null;
+                if (backupId != null) {
+                    var existing = fileRepository.findById(backupId);
+                    if (existing.isPresent() && requestId.equals(existing.get().getRequestId())) {
+                        file = existing.get();
+                    }
+                }
+                if (file == null) {
+                    file = new BookFile(requestId, textOr(f, "label", "File"), url);
+                } else {
+                    file.setLabel(textOr(f, "label", file.getLabel()));
+                    file.setUrl(url);
+                }
+                fileRepository.save(file);
+                files++;
+            }
+        }
+
         return new RestoreResultResponse(usersCreated, usersUpdated,
-                requestsCreated, requestsUpdated, notes, events, notifications);
+                requestsCreated, requestsUpdated, notes, events, notifications, files);
     }
 
     private AppUser resolveOwner(JsonNode requestNode,
@@ -508,6 +577,7 @@ public class BackupService {
         map.put("language", request.getLanguage());
         map.put("generatedBookName", request.getGeneratedBookName());
         map.put("mergedIntoId", request.getMergedIntoId());
+        map.put("assigneeId", request.getAssigneeId());
         map.put("deleted", request.isDeleted());
         map.put("createdAt", iso(request.getCreatedAt()));
         map.put("updatedAt", iso(request.getUpdatedAt()));
@@ -546,6 +616,16 @@ public class BackupService {
         map.put("actorName", notification.getActorName());
         map.put("read", notification.isReadFlag());
         map.put("createdAt", iso(notification.getCreatedAt()));
+        return map;
+    }
+
+    private static Map<String, Object> fileMap(BookFile file) {
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("id", file.getId());
+        map.put("requestId", file.getRequestId());
+        map.put("label", file.getLabel());
+        map.put("url", file.getUrl());
+        map.put("createdAt", iso(file.getCreatedAt()));
         return map;
     }
 }
