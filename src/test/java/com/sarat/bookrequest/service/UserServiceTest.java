@@ -78,6 +78,39 @@ class UserServiceTest {
     }
 
     @Test
+    void createUser_withHelperRole_createsHelper() {
+        stubEncoder();
+        when(userRepository.existsByLoginId("helper1")).thenReturn(false);
+
+        UserResponse response = userService.createUser(
+                new CreateUserRequest("helper1", "Helper One", "h@example.com",
+                        "welcome1", Role.HELPER));
+
+        assertEquals("HELPER", response.role());
+        ArgumentCaptor<AppUser> captor = ArgumentCaptor.forClass(AppUser.class);
+        verify(userRepository).save(captor.capture());
+        assertEquals(Role.HELPER, captor.getValue().getRole());
+    }
+
+    @Test
+    void importUsers_withHelperRoleRow_createsHelper() {
+        when(passwordEncoder.encode(anyString()))
+                .thenAnswer(inv -> "encoded:" + inv.getArgument(0));
+        when(userRepository.existsByLoginId("helper1")).thenReturn(false);
+
+        String csv = "loginId,displayName,email,defaultPassword,role\n"
+                + "helper1,Helper One,h@example.com,pass1234,HELPER\n";
+
+        var result = userService.importUsers(csv);
+
+        assertEquals(1, result.imported());
+        assertEquals(0, result.failed());
+        ArgumentCaptor<AppUser> captor = ArgumentCaptor.forClass(AppUser.class);
+        verify(userRepository).save(captor.capture());
+        assertEquals(Role.HELPER, captor.getValue().getRole());
+    }
+
+    @Test
     void setEnabled_disablesUser() {
         stubEncoder();
         AppUser user = new AppUser("ram", "Ram Kumar", "ram@example.com", "hash", Role.USER);

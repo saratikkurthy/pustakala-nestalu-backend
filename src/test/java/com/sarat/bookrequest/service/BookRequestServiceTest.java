@@ -641,6 +641,21 @@ class BookRequestServiceTest {
     }
 
     @Test
+    void summary_pagesDeliveredCountsCompletedOnly() {
+        BookRequest ocr = sampleRequest(300);
+        ocr.setStatus(RequestStatus.OCR);
+        ocr.setPagesDelivered(250); // OCR progress must NOT count as delivered
+        BookRequest done = sampleRequest(100);
+        done.setStatus(RequestStatus.COMPLETED);
+        done.setPagesDelivered(100);
+        when(requestRepository.findAll()).thenReturn(List.of(ocr, done));
+
+        var s = requestService.summary();
+
+        assertEquals(100, s.totalPagesDelivered());
+    }
+
+    @Test
     void addNote_savesAndLogsEvent() {
         BookRequest request = sampleRequest(300);
         ReflectionTestUtils.setField(request, "id", 1L);
@@ -965,11 +980,11 @@ class BookRequestServiceTest {
         assertEquals(0, d.ocr());
         assertEquals(1, d.completed());
         assertEquals(400, d.totalPagesRequested());
-        assertEquals(220, d.totalPagesDelivered());
+        assertEquals(100, d.totalPagesDelivered()); // only COMPLETED book b counts (a's 120 excluded)
         assertEquals(5, d.totalUsers());
         assertEquals(4, d.activeUsers());
         assertEquals(50, d.completionPercent());
-        assertEquals(55, d.pagesPercent());
+        assertEquals(25, d.pagesPercent());
         assertEquals(1, d.users().size());
         assertEquals("ram", d.users().get(0).loginId());
         assertEquals(2, d.users().get(0).total());
@@ -979,7 +994,7 @@ class BookRequestServiceTest {
         assertEquals(2, d.monthly().get(5).count()); // both requested "now"
         assertEquals(6, d.monthlyPages().size());
         assertEquals(400, d.monthlyPages().get(5).pagesRequested());
-        assertEquals(220, d.monthlyPages().get(5).pagesDelivered());
+        assertEquals(100, d.monthlyPages().get(5).pagesDelivered()); // completed only
         assertEquals(180, d.pendingPages()); // a: 300 requested - 120 delivered
         assertEquals(10.0, d.avgCompletionDays());
         assertEquals(1, d.oldestPending().size()); // only a is open
@@ -1161,5 +1176,122 @@ class BookRequestServiceTest {
         assertEquals("bhagavata purana", BookRequestService.normalizeTitle("  Bhagavata   Purana "));
         assertEquals("", BookRequestService.normalizeTitle(null));
         assertEquals("", BookRequestService.normalizeTitle("   "));
+    }
+
+    @Test
+    void createRequest_withLanguage_setsLanguage() {
+        BookRequestResponse response = requestService.createRequest(user,
+                new CreateBookRequestRequest("Ram Kumar", "ram@example.com",
+                        "Gitagovinda", 300, null, null, null, "Sanskrit"));
+
+        assertEquals("Sanskrit", response.language());
+    }
+
+    @Test
+    void adminCreateRequest_withLanguage_setsLanguage() {
+        when(userRepository.findById(7L)).thenReturn(Optional.of(user));
+
+        AdminBookRequestResponse response = requestService.adminCreateRequest(
+                new AdminCreateBookRequestRequest(7L, "Ram Kumar", "ram@example.com",
+                        "Gitagovinda", 300, null, null, null, null, null, null, null,
+                        null, null, null, null, "Telugu"));
+
+        assertEquals("Telugu", response.language());
+    }
+
+    @Test
+    void updateRequest_withLanguage_updatesAndBlankClears() {
+        BookRequest request = sampleRequest(300);
+        request.setLanguage("Hindi");
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+
+        AdminBookRequestResponse updated = requestService.updateRequest(1L,
+                new UpdateBookRequestRequest("Ram Kumar", "ram@example.com",
+                        "Gitagovinda", 300, null, null, null, null, null, null, null,
+                        null, null, null, "Sanskrit"));
+        assertEquals("Sanskrit", updated.language());
+
+        AdminBookRequestResponse cleared = requestService.updateRequest(1L,
+                new UpdateBookRequestRequest("Ram Kumar", "ram@example.com",
+                        "Gitagovinda", 300, null, null, null, null, null, null, null,
+                        null, null, null, "  "));
+        assertNull(cleared.language());
+    }
+
+    @Test
+    void dashboard_languageCounts() {
+        BookRequest a = sampleRequest(300);
+        a.setLanguage("Sanskrit");
+        BookRequest b = sampleRequest(100);
+        b.setLanguage("Sanskrit");
+        b.setStatus(RequestStatus.COMPLETED);
+        BookRequest c = sampleRequest(50);
+        when(requestRepository.findAll()).thenReturn(List.of(a, b, c));
+        when(userRepository.count()).thenReturn(1L);
+        when(userRepository.countByEnabledTrue()).thenReturn(1L);
+        when(userRepository.findAllByOrderByCreatedAtAsc()).thenReturn(List.of(user));
+        when(requestRepository.findTop8ByDeletedFalseOrderByCreatedAtDesc())
+                .thenReturn(List.of(a, b, c));
+
+        var d = requestService.dashboard();
+
+        assertEquals(2, d.languageCounts().size());
+        assertEquals("Sanskrit", d.languageCounts().get(0).language());
+        assertEquals(2, d.languageCounts().get(0).total());
+        assertEquals(1, d.languageCounts().get(0).completed());
+        assertEquals("Other", d.languageCounts().get(1).language());
+    }
+
+    @Test
+    void importRequests_withLanguageColumn_setsLanguage() {
+        when(userRepository.findByLoginId("ram")).thenReturn(Optional.of(user));
+        String csv = "loginId,bookTitle,language\n"
+                + "ram,Gitagovinda,Sanskrit\n";
+
+        var result = requestService.importRequests(csv);
+
+        assertEquals(1, result.imported());
+        var captor = org.mockito.ArgumentCaptor.forClass(BookRequest.class);
+        verify(requestRepository).save(captor.capture());
+        assertEquals("Sanskrit", captor.getValue().getLanguage());
+    }
+
+    @Test
+    void activityFeed_returnsNewestWithCurrentTitles() {
+        BookRequest request = sampleRequest(300);
+        ReflectionTestUtils.setField(request, "id", 1L);
+        request.setBookTitle("Gitagovinda — Revised");
+        var newer = new com.sarat.bookrequest.model.RequestEvent(
+                1L, "Gitagovinda", "PAGES_UPDATED", "Pages delivered: 0 → 120");
+        var older = new com.sarat.bookrequest.model.RequestEvent(
+                1L, "Gitagovinda", "CREATED", "Request created by Ram Kumar");
+        when(eventRepository.findAllByOrderByCreatedAtDesc(any(
+                org.springframework.data.domain.Pageable.class)))
+                .thenReturn(List.of(newer, older));
+        when(requestRepository.findAllById(any())).thenReturn(List.of(request));
+
+        var feed = requestService.activityFeed(100);
+
+        assertEquals(2, feed.size());
+        assertEquals("PAGES_UPDATED", feed.get(0).type());
+        assertEquals("Gitagovinda — Revised", feed.get(0).bookTitle());
+        assertEquals(1L, feed.get(0).requestId());
+        assertEquals("CREATED", feed.get(1).type());
+        assertEquals("Gitagovinda — Revised", feed.get(1).bookTitle());
+    }
+
+    @Test
+    void activityFeed_unknownRequest_fallsBackToStoredTitle() {
+        var event = new com.sarat.bookrequest.model.RequestEvent(
+                99L, "Old Title", "DELETED", "Request moved to recycle bin by admin");
+        when(eventRepository.findAllByOrderByCreatedAtDesc(any(
+                org.springframework.data.domain.Pageable.class)))
+                .thenReturn(List.of(event));
+        when(requestRepository.findAllById(any())).thenReturn(List.of());
+
+        var feed = requestService.activityFeed(50);
+
+        assertEquals(1, feed.size());
+        assertEquals("Old Title", feed.get(0).bookTitle());
     }
 }

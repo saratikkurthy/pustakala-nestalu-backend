@@ -5,6 +5,7 @@ import com.sarat.bookrequest.dto.ErrorResponse;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -40,8 +41,26 @@ public class SecurityConfig {
                 .sessionManagement(session ->
                         session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers("/api/auth/login", "/api/health").permitAll()
-                        .requestMatchers("/api/admin/**").hasRole("ADMIN")
+                        .requestMatchers("/api/auth/login", "/api/auth/forgot-password",
+                                "/api/auth/reset-password", "/api/health").permitAll()
+                        // ADMIN-only areas first (rule order matters):
+                        // user management, deletes, CSV import,
+                        // announcements and the test-email button.
+                        .requestMatchers("/api/admin/users", "/api/admin/users/**")
+                                .hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.DELETE, "/api/admin/requests/**")
+                                .hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.POST, "/api/admin/requests/import")
+                                .hasRole("ADMIN")
+                        .requestMatchers("/api/admin/announcements",
+                                "/api/admin/announcements/**").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.POST, "/api/admin/dashboard/test-email")
+                                .hasRole("ADMIN")
+                        // Everything else under /api/admin/** (requests
+                        // read/update/status/pages/notes/priority/bulk,
+                        // dashboard, notifications, activity) is open to
+                        // ADMIN and the limited HELPER role.
+                        .requestMatchers("/api/admin/**").hasAnyRole("ADMIN", "HELPER")
                         .requestMatchers("/api/**").authenticated()
                         .anyRequest().permitAll())
                 .exceptionHandling(exceptions -> exceptions

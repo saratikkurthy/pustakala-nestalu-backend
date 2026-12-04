@@ -34,6 +34,19 @@ public record AdminCreateBookRequestRequest(
         LocalDate dueDate,
         Boolean force,
         @Size(max = 1000, message = "coverImageUrl must be at most 1000 characters") String coverImageUrl,
-        @Size(max = 80, message = "category must be at most 80 characters") String category
+        @Size(max = 80, message = "category must be at most 80 characters") String category,
+        @Size(max = 80, message = "language must be at most 80 characters") String language
 ) {
+    /** Pre-language signature kept for existing call sites. */
+    public AdminCreateBookRequestRequest(Long userId, String personName, String email,
+                                         String bookTitle, Integer pagesRequested,
+                                         Integer pagesDelivered, String bookLink, String notes,
+                                         LocalDate requestDate, RequestStatus status,
+                                         LocalDate completedDate, Boolean priority,
+                                         LocalDate dueDate, Boolean force,
+                                         String coverImageUrl, String category) {
+        this(userId, personName, email, bookTitle, pagesRequested, pagesDelivered,
+                bookLink, notes, requestDate, status, completedDate, priority,
+                dueDate, force, coverImageUrl, category, null);
+    }
 }

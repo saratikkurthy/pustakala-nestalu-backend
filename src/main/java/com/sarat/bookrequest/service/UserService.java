@@ -40,7 +40,7 @@ public class UserService {
                 request.displayName(),
                 request.email(),
                 passwordEncoder.encode(request.defaultPassword()),
-                Role.USER);
+                request.role() == null ? Role.USER : request.role());
         user.setEnabled(true);
         user.setMustChangePassword(true);
         return UserResponse.from(userRepository.save(user));
@@ -49,7 +49,7 @@ public class UserService {
     /**
      * Bulk-create users from CSV text. Header row required with columns:
      * loginId, displayName, email, defaultPassword (role optional:
-     * USER or ADMIN, default USER). Valid rows are created even if
+     * USER, HELPER or ADMIN, default USER). Valid rows are created even if
      * others fail; failures are reported per row (header is line 1).
      * New users must change their password at first login.
      */
@@ -109,7 +109,7 @@ public class UserService {
                 role = Role.valueOf(roleText.trim().toUpperCase());
             } catch (IllegalArgumentException e) {
                 throw new BadRequestException(
-                        "role '" + roleText.trim() + "' is not valid (use USER or ADMIN).");
+                        "role '" + roleText.trim() + "' is not valid (use USER, HELPER or ADMIN).");
             }
         }
         if (userRepository.existsByLoginId(loginId.trim())) {

@@ -15,6 +15,13 @@ public record CreateBookRequestRequest(
         @Min(value = 1, message = "pagesRequested must be at least 1") Integer pagesRequested,
         @Size(max = 1000, message = "bookLink must be at most 1000 characters") String bookLink,
         @Size(max = 2000, message = "notes must be at most 2000 characters") String notes,
-        Boolean force
+        Boolean force,
+        @Size(max = 80, message = "language must be at most 80 characters") String language
 ) {
+    /** Pre-language signature kept for existing call sites. */
+    public CreateBookRequestRequest(String personName, String email, String bookTitle,
+                                    Integer pagesRequested, String bookLink, String notes,
+                                    Boolean force) {
+        this(personName, email, bookTitle, pagesRequested, bookLink, notes, force, null);
+    }
 }

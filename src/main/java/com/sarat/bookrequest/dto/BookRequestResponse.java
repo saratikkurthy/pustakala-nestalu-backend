@@ -27,7 +27,8 @@ public record BookRequestResponse(
         LocalDateTime estimatedCompletionDate,
         long noteCount,
         List<ProgressPoint> progressPoints,
-        Integer queuePosition
+        Integer queuePosition,
+        String language
 ) {
     public static BookRequestResponse from(BookRequest request) {
         return from(request, 0, List.of());
@@ -62,7 +63,8 @@ public record BookRequestResponse(
                 EtaCalculator.estimate(request),
                 noteCount,
                 progressPoints == null ? List.of() : progressPoints,
-                queuePosition
+                queuePosition,
+                request.getLanguage()
         );
     }
 }

@@ -11,6 +11,10 @@ public interface AppUserRepository extends JpaRepository<AppUser, Long> {
 
     Optional<AppUser> findByLoginId(String loginId);
 
+    /** For forgot-password: find accounts by email (case-insensitive).
+     *  Emails are not unique, so this returns a list. */
+    List<AppUser> findByEmailIgnoreCase(String email);
+
     boolean existsByLoginId(String loginId);
 
     boolean existsByRole(Role role);

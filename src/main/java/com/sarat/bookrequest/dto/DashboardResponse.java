@@ -30,11 +30,20 @@ public record DashboardResponse(
         List<AdminBookRequestResponse> updatedToday,
         long staleCount,
         List<AdminBookRequestResponse> staleRequests,
-        List<CategoryCount> categoryCounts
+        List<CategoryCount> categoryCounts,
+        List<LanguageCount> languageCounts
 ) {
     /** Requests grouped by category (uncategorized shown as "Other"). */
     public record CategoryCount(
             String category,
+            long total,
+            long completed
+    ) {
+    }
+
+    /** Requests grouped by book language (unset shown as "Other"). */
+    public record LanguageCount(
+            String language,
             long total,
             long completed
     ) {

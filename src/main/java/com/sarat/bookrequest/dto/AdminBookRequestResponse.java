@@ -32,7 +32,8 @@ public record AdminBookRequestResponse(
         long noteCount,
         List<ProgressPoint> progressPoints,
         int sameBookCount,
-        List<String> sameBookUsers
+        List<String> sameBookUsers,
+        String language
 ) {
     public static AdminBookRequestResponse from(BookRequest request) {
         return from(request, 0, List.of());
@@ -73,7 +74,8 @@ public record AdminBookRequestResponse(
                 noteCount,
                 progressPoints == null ? List.of() : progressPoints,
                 sameBookCount,
-                sameBookUsers == null ? List.of() : sameBookUsers
+                sameBookUsers == null ? List.of() : sameBookUsers,
+                request.getLanguage()
         );
     }
 }

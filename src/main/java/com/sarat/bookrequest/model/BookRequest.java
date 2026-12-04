@@ -70,6 +70,9 @@ public class BookRequest {
     @Column(length = 80)
     private String category;
 
+    @Column(length = 80)
+    private String language;
+
     @Column(nullable = false, columnDefinition = "boolean not null default false")
     private boolean deleted;
 
@@ -232,6 +235,14 @@ public class BookRequest {
 
     public void setCategory(String category) {
         this.category = category;
+    }
+
+    public String getLanguage() {
+        return language;
+    }
+
+    public void setLanguage(String language) {
+        this.language = language;
     }
 
     public boolean isDeleted() {

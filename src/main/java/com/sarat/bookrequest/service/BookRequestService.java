@@ -1,5 +1,6 @@
 package com.sarat.bookrequest.service;
 
+import com.sarat.bookrequest.dto.ActivityEventResponse;
 import com.sarat.bookrequest.dto.AdminBookRequestResponse;
 import com.sarat.bookrequest.dto.AdminCreateBookRequestRequest;
 import com.sarat.bookrequest.dto.BookRequestResponse;
@@ -26,6 +27,7 @@ import com.sarat.bookrequest.repository.AppUserRepository;
 import com.sarat.bookrequest.repository.BookRequestRepository;
 import com.sarat.bookrequest.repository.RequestEventRepository;
 import com.sarat.bookrequest.repository.RequestNoteRepository;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -310,6 +312,9 @@ public class BookRequestService {
                 dto.pagesRequested(),
                 dto.bookLink(),
                 dto.notes());
+        if (dto.language() != null && !dto.language().isBlank()) {
+            request.setLanguage(dto.language().trim());
+        }
         BookRequest saved = requestRepository.save(request);
         logEvent(saved, "CREATED", "Request created by " + user.getDisplayName());
         notificationService.notify(NotificationService.NEW_REQUEST,
@@ -381,6 +386,9 @@ public class BookRequestService {
         if (dto.category() != null && !dto.category().isBlank()) {
             request.setCategory(dto.category().trim());
         }
+        if (dto.language() != null && !dto.language().isBlank()) {
+            request.setLanguage(dto.language().trim());
+        }
         BookRequest saved = requestRepository.save(request);
         logEvent(saved, "CREATED", "Request added by admin for " + user.getDisplayName());
         return toAdminResponse(saved);
@@ -415,9 +423,9 @@ public class BookRequestService {
         long pagesRequested = all.stream()
                 .mapToLong(r -> r.getPagesRequested() == null ? 0 : r.getPagesRequested())
                 .sum();
-        long pagesDelivered = all.stream()
-                .mapToLong(BookRequest::getPagesDelivered)
-                .sum();
+        // Pages count toward delivered totals only when the book is
+        // marked COMPLETED (OCR/in-progress pages don't count yet).
+        long pagesDelivered = completedPagesDelivered(all);
         long total = all.size();
         long completedCount = countStatus(all, RequestStatus.COMPLETED);
         int completionPercent = total == 0 ? 0
@@ -443,7 +451,7 @@ public class BookRequestService {
                             countStatus(mine, RequestStatus.REJECTED),
                             mine.stream().mapToLong(
                                     r -> r.getPagesRequested() == null ? 0 : r.getPagesRequested()).sum(),
-                            mine.stream().mapToLong(BookRequest::getPagesDelivered).sum());
+                            completedPagesDelivered(mine));
                 })
                 .toList();
 
@@ -462,7 +470,7 @@ public class BookRequestService {
                     ym.format(monthFmt),
                     inMonth.stream().mapToLong(
                             r -> r.getPagesRequested() == null ? 0 : r.getPagesRequested()).sum(),
-                    inMonth.stream().mapToLong(BookRequest::getPagesDelivered).sum()));
+                    completedPagesDelivered(inMonth)));
         }
 
         // Average days from request to completion (completed with a date).
@@ -552,6 +560,19 @@ public class BookRequestService {
                         DashboardResponse.CategoryCount::total).reversed())
                 .toList();
 
+        // Requests by book language (blank language counts as "Other").
+        Map<String, List<BookRequest>> byLanguage = all.stream()
+                .collect(Collectors.groupingBy(r -> r.getLanguage() == null
+                        || r.getLanguage().isBlank() ? "Other" : r.getLanguage().trim()));
+        List<DashboardResponse.LanguageCount> languageCounts = byLanguage.entrySet().stream()
+                .map(e -> new DashboardResponse.LanguageCount(
+                        e.getKey(),
+                        e.getValue().size(),
+                        countStatus(e.getValue(), RequestStatus.COMPLETED)))
+                .sorted(java.util.Comparator.comparingLong(
+                        DashboardResponse.LanguageCount::total).reversed())
+                .toList();
+
         List<AdminBookRequestResponse> recent = toAdminResponses(requestRepository
                 .findTop8ByDeletedFalseOrderByCreatedAtDesc());
 
@@ -581,11 +602,23 @@ public class BookRequestService {
                 updatedToday,
                 stale.size(),
                 staleRequests,
-                categoryCounts);
+                categoryCounts,
+                languageCounts);
     }
 
     private long countStatus(List<BookRequest> requests, RequestStatus status) {
         return requests.stream().filter(r -> r.getStatus() == status).count();
+    }
+
+    /**
+     * Delivered-page totals count only COMPLETED books — pages entered
+     * on OCR / in-progress books are work in progress, not delivered.
+     */
+    static long completedPagesDelivered(List<BookRequest> requests) {
+        return requests.stream()
+                .filter(r -> r.getStatus() == RequestStatus.COMPLETED)
+                .mapToLong(BookRequest::getPagesDelivered)
+                .sum();
     }
 
     /**
@@ -636,6 +669,8 @@ public class BookRequestService {
                 ? null : dto.coverImageUrl().trim());
         request.setCategory(dto.category() == null || dto.category().isBlank()
                 ? null : dto.category().trim());
+        request.setLanguage(dto.language() == null || dto.language().isBlank()
+                ? null : dto.language().trim());
         BookRequest saved = requestRepository.save(request);
         boolean logged = false;
         if (status != oldStatus) {
@@ -745,6 +780,29 @@ public class BookRequestService {
                 .toList();
     }
 
+    /**
+     * Global activity feed for the admin: the newest events across all
+     * requests, with each request's current book title joined in batch.
+     */
+    @Transactional(readOnly = true)
+    public List<ActivityEventResponse> activityFeed(int limit) {
+        int capped = Math.max(1, Math.min(limit, 500));
+        List<RequestEvent> events =
+                eventRepository.findAllByOrderByCreatedAtDesc(PageRequest.of(0, capped));
+        if (events.isEmpty()) {
+            return List.of();
+        }
+        List<Long> requestIds = events.stream()
+                .map(RequestEvent::getRequestId)
+                .distinct()
+                .toList();
+        Map<Long, String> titles = requestRepository.findAllById(requestIds).stream()
+                .collect(Collectors.toMap(BookRequest::getId, BookRequest::getBookTitle));
+        return events.stream()
+                .map(e -> ActivityEventResponse.from(e, titles.get(e.getRequestId())))
+                .toList();
+    }
+
     /** Add an admin note to a request (visible to the requesting user). */
     @Transactional
     public NoteResponse addNote(Long id, String authorName, String text) {
@@ -835,6 +893,8 @@ public class BookRequestService {
                 ? null : dto.bookLink().trim());
         request.setNotes(dto.notes() == null || dto.notes().isBlank()
                 ? null : dto.notes().trim());
+        request.setLanguage(dto.language() == null || dto.language().isBlank()
+                ? null : dto.language().trim());
         BookRequest saved = requestRepository.save(request);
         logEvent(saved, "EDITED", "Details edited by user");
         notificationService.notify(NotificationService.REQUEST_EDITED,
@@ -889,7 +949,7 @@ public class BookRequestService {
                 .toList();
         long pagesRequested = all.stream()
                 .mapToLong(r -> r.getPagesRequested() == null ? 0 : r.getPagesRequested()).sum();
-        long pagesDelivered = all.stream().mapToLong(BookRequest::getPagesDelivered).sum();
+        long pagesDelivered = completedPagesDelivered(all);
         return new RequestSummaryResponse(
                 all.size(),
                 countStatus(all, RequestStatus.NEW),
@@ -1111,6 +1171,10 @@ public class BookRequestService {
         String category = value(row, columns, "category");
         if (category != null && !category.isBlank()) {
             request.setCategory(category.trim());
+        }
+        String language = value(row, columns, "language");
+        if (language != null && !language.isBlank()) {
+            request.setLanguage(language.trim());
         }
         BookRequest saved = requestRepository.save(request);
         logEvent(saved, "CREATED", "Request imported from CSV for " + user.getDisplayName());
