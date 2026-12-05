@@ -36,8 +36,25 @@ public record AdminCreateBookRequestRequest(
         @Size(max = 1000, message = "coverImageUrl must be at most 1000 characters") String coverImageUrl,
         @Size(max = 80, message = "category must be at most 80 characters") String category,
         @Size(max = 80, message = "language must be at most 80 characters") String language,
-        @Size(max = 255, message = "generatedBookName must be at most 255 characters") String generatedBookName
+        @Size(max = 255, message = "generatedBookName must be at most 255 characters") String generatedBookName,
+        @Min(value = 0, message = "pagesOcr cannot be negative") Integer pagesOcr,
+        @Min(value = 0, message = "pagesTranslated cannot be negative") Integer pagesTranslated
 ) {
+    /** Pre-pagesOcr/pagesTranslated signature kept for existing call sites. */
+    public AdminCreateBookRequestRequest(Long userId, String personName, String email,
+                                         String bookTitle, Integer pagesRequested,
+                                         Integer pagesDelivered, String bookLink, String notes,
+                                         LocalDate requestDate, RequestStatus status,
+                                         LocalDate completedDate, Boolean priority,
+                                         LocalDate dueDate, Boolean force,
+                                         String coverImageUrl, String category, String language,
+                                         String generatedBookName) {
+        this(userId, personName, email, bookTitle, pagesRequested, pagesDelivered,
+                bookLink, notes, requestDate, status, completedDate, priority,
+                dueDate, force, coverImageUrl, category, language, generatedBookName,
+                null, null);
+    }
+
     /** Pre-generatedBookName signature kept for existing call sites. */
     public AdminCreateBookRequestRequest(Long userId, String personName, String email,
                                          String bookTitle, Integer pagesRequested,
@@ -48,7 +65,8 @@ public record AdminCreateBookRequestRequest(
                                          String coverImageUrl, String category, String language) {
         this(userId, personName, email, bookTitle, pagesRequested, pagesDelivered,
                 bookLink, notes, requestDate, status, completedDate, priority,
-                dueDate, force, coverImageUrl, category, language, null);
+                dueDate, force, coverImageUrl, category, language, null,
+                null, null);
     }
 
     /** Pre-language signature kept for existing call sites. */
@@ -61,6 +79,7 @@ public record AdminCreateBookRequestRequest(
                                          String coverImageUrl, String category) {
         this(userId, personName, email, bookTitle, pagesRequested, pagesDelivered,
                 bookLink, notes, requestDate, status, completedDate, priority,
-                dueDate, force, coverImageUrl, category, null, null);
+                dueDate, force, coverImageUrl, category, null, null,
+                null, null);
     }
 }

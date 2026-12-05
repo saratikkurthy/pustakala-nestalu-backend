@@ -459,6 +459,8 @@ public class BackupService {
         }
         target.setPagesRequested(intOrNull(r, "pagesRequested"));
         target.setPagesDelivered(r.path("pagesDelivered").asInt(0));
+        target.setPagesOcr(r.path("pagesOcr").asInt(0));
+        target.setPagesTranslated(r.path("pagesTranslated").asInt(0));
         target.setBookLink(blankToNull(text(r, "bookLink")));
         target.setNotes(blankToNull(text(r, "notes")));
         target.setStatus(parseStatus(text(r, "status")));
@@ -566,6 +568,8 @@ public class BackupService {
         map.put("requestDate", iso(request.getRequestDate()));
         map.put("pagesRequested", request.getPagesRequested());
         map.put("pagesDelivered", request.getPagesDelivered());
+        map.put("pagesOcr", request.getPagesOcr());
+        map.put("pagesTranslated", request.getPagesTranslated());
         map.put("bookLink", request.getBookLink());
         map.put("notes", request.getNotes());
         map.put("status", request.getStatus() == null ? null : request.getStatus().name());

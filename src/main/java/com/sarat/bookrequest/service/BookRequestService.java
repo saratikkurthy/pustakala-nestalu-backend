@@ -106,6 +106,8 @@ public class BookRequestService {
             case NEW -> "New";
             case IN_PROGRESS -> "In Progress";
             case OCR -> "OCR";
+            case TRANSLATION -> "Translation";
+            case PDF_GENERATION -> "PDF Generation";
             case REJECTED -> "Rejected";
             case COMPLETED -> "Completed";
         };
@@ -115,7 +117,8 @@ public class BookRequestService {
     // ---- + queue positions (user view) + same-book grouping (admin view)
 
     private static final List<RequestStatus> OPEN_STATUSES = List.of(
-            RequestStatus.NEW, RequestStatus.IN_PROGRESS, RequestStatus.OCR);
+            RequestStatus.NEW, RequestStatus.IN_PROGRESS, RequestStatus.OCR,
+            RequestStatus.TRANSLATION, RequestStatus.PDF_GENERATION);
 
     /** All open (not deleted, not completed/rejected) requests in queue
      *  order: priority first, then oldest request date, then lowest id.
@@ -248,7 +251,8 @@ public class BookRequestService {
 
     /**
      * Suggested duplicate groups among open requests (not deleted, not
-     * already merged, status New/In Progress/OCR), matched fuzzily by
+     * already merged, status New/In Progress/OCR/Translation/PDF
+     * Generation), matched fuzzily by
      * title — broader than the exact same-book grouping. Each group
      * has at least two requests, oldest first; groups are sorted by
      * size descending.
@@ -846,6 +850,8 @@ public class BookRequestService {
                 .orElseThrow(() -> new NotFoundException("User not found."));
         checkDuplicate(user.getId(), dto.bookTitle(), dto.force());
         int delivered = dto.pagesDelivered() == null ? 0 : dto.pagesDelivered();
+        int ocrPages = dto.pagesOcr() == null ? 0 : dto.pagesOcr();
+        int translatedPages = dto.pagesTranslated() == null ? 0 : dto.pagesTranslated();
         // Delivered pages may be more or less than requested (actual book
         // size can differ from the estimate) — no upper-bound check.
         BookRequest request = new BookRequest(
@@ -860,11 +866,19 @@ public class BookRequestService {
             request.setRequestDate(dto.requestDate().atStartOfDay());
         }
         request.setPagesDelivered(delivered);
+        request.setPagesOcr(ocrPages);
+        request.setPagesTranslated(translatedPages);
         RequestStatus status = dto.status() == null ? RequestStatus.NEW : dto.status();
         request.setStatus(status);
         if (status == RequestStatus.COMPLETED) {
             if (delivered == 0 && dto.pagesRequested() != null) {
                 request.setPagesDelivered(dto.pagesRequested());
+            }
+            if (ocrPages == 0 && dto.pagesRequested() != null) {
+                request.setPagesOcr(dto.pagesRequested());
+            }
+            if (translatedPages == 0 && dto.pagesRequested() != null) {
+                request.setPagesTranslated(dto.pagesRequested());
             }
             request.setCompletedDate(dto.completedDate() != null
                     ? dto.completedDate().atStartOfDay()
@@ -967,6 +981,8 @@ public class BookRequestService {
                             countStatus(mine, RequestStatus.NEW),
                             countStatus(mine, RequestStatus.IN_PROGRESS),
                             countStatus(mine, RequestStatus.OCR),
+                            countStatus(mine, RequestStatus.TRANSLATION),
+                            countStatus(mine, RequestStatus.PDF_GENERATION),
                             countStatus(mine, RequestStatus.COMPLETED),
                             countStatus(mine, RequestStatus.REJECTED),
                             mine.stream().mapToLong(
@@ -1022,7 +1038,9 @@ public class BookRequestService {
         long pendingPages = all.stream()
                 .filter(r -> r.getStatus() == RequestStatus.NEW
                         || r.getStatus() == RequestStatus.IN_PROGRESS
-                        || r.getStatus() == RequestStatus.OCR)
+                        || r.getStatus() == RequestStatus.OCR
+                        || r.getStatus() == RequestStatus.TRANSLATION
+                        || r.getStatus() == RequestStatus.PDF_GENERATION)
                 .filter(r -> r.getMergedIntoId() == null)
                 .mapToLong(r -> Math.max(0,
                         (r.getPagesRequested() == null ? 0 : r.getPagesRequested())
@@ -1033,7 +1051,9 @@ public class BookRequestService {
         List<AdminBookRequestResponse> oldestPending = toAdminResponses(all.stream()
                 .filter(r -> r.getStatus() == RequestStatus.NEW
                         || r.getStatus() == RequestStatus.IN_PROGRESS
-                        || r.getStatus() == RequestStatus.OCR)
+                        || r.getStatus() == RequestStatus.OCR
+                        || r.getStatus() == RequestStatus.TRANSLATION
+                        || r.getStatus() == RequestStatus.PDF_GENERATION)
                 .sorted(java.util.Comparator.comparing(BookRequest::getRequestDate))
                 .limit(5)
                 .toList());
@@ -1075,7 +1095,9 @@ public class BookRequestService {
         List<BookRequest> stale = all.stream()
                 .filter(r -> (r.getStatus() == RequestStatus.NEW
                         || r.getStatus() == RequestStatus.IN_PROGRESS
-                        || r.getStatus() == RequestStatus.OCR)
+                        || r.getStatus() == RequestStatus.OCR
+                        || r.getStatus() == RequestStatus.TRANSLATION
+                        || r.getStatus() == RequestStatus.PDF_GENERATION)
                         && r.getUpdatedAt() != null
                         && r.getUpdatedAt().isBefore(staleBefore))
                 .sorted(java.util.Comparator.comparing(BookRequest::getUpdatedAt))
@@ -1139,6 +1161,14 @@ public class BookRequestService {
                         "PAGES_UPDATED", trendWindow[0], trendWindow[1]);
         DashboardResponse.Trends trends = buildTrends(all, trendEvents, firstMonday);
 
+        // Phase page totals are current-state figures (like pending
+        // pages): OCR/translation progress matters for in-flight
+        // books, so they sum over every non-deleted book regardless
+        // of the dashboard date range.
+        long totalPagesOcr = all.stream().mapToLong(BookRequest::getPagesOcr).sum();
+        long totalPagesTranslated = all.stream()
+                .mapToLong(BookRequest::getPagesTranslated).sum();
+
         return new DashboardResponse(
                 total,
                 countStatus(scoped, RequestStatus.NEW),
@@ -1172,7 +1202,11 @@ public class BookRequestService {
                 pagesDeliveredToday(),
                 from,
                 to,
-                trends);
+                trends,
+                countStatus(scoped, RequestStatus.TRANSLATION),
+                countStatus(scoped, RequestStatus.PDF_GENERATION),
+                totalPagesOcr,
+                totalPagesTranslated);
     }
 
     /** True when the request's request date falls in [from, to]
@@ -1301,6 +1335,8 @@ public class BookRequestService {
         boolean wasCompleted = request.getStatus() == RequestStatus.COMPLETED;
         RequestStatus oldStatus = request.getStatus();
         int oldPages = request.getPagesDelivered();
+        int oldOcrPages = request.getPagesOcr();
+        int oldTranslatedPages = request.getPagesTranslated();
         boolean oldPriority = request.isPriority();
         request.setPersonName(dto.personName());
         request.setEmail(dto.email());
@@ -1317,6 +1353,18 @@ public class BookRequestService {
             request.setPagesDelivered(dto.pagesDelivered());
         } else if (status == RequestStatus.COMPLETED && dto.pagesRequested() != null) {
             request.setPagesDelivered(dto.pagesRequested());
+        }
+        if (dto.pagesOcr() != null) {
+            request.setPagesOcr(dto.pagesOcr());
+        } else if (status == RequestStatus.COMPLETED && request.getPagesOcr() == 0
+                && dto.pagesRequested() != null) {
+            request.setPagesOcr(dto.pagesRequested());
+        }
+        if (dto.pagesTranslated() != null) {
+            request.setPagesTranslated(dto.pagesTranslated());
+        } else if (status == RequestStatus.COMPLETED && request.getPagesTranslated() == 0
+                && dto.pagesRequested() != null) {
+            request.setPagesTranslated(dto.pagesRequested());
         }
         if (status == RequestStatus.COMPLETED) {
             if (dto.completedDate() != null) {
@@ -1357,6 +1405,17 @@ public class BookRequestService {
         if (saved.getPagesDelivered() != oldPages) {
             logEvent(saved, "PAGES_UPDATED",
                     "Pages delivered: " + oldPages + " → " + saved.getPagesDelivered());
+            logged = true;
+        }
+        if (saved.getPagesOcr() != oldOcrPages) {
+            logEvent(saved, "OCR_UPDATED",
+                    "Pages OCR'd: " + oldOcrPages + " → " + saved.getPagesOcr());
+            logged = true;
+        }
+        if (saved.getPagesTranslated() != oldTranslatedPages) {
+            logEvent(saved, "TRANSLATION_UPDATED",
+                    "Pages translated: " + oldTranslatedPages + " → "
+                            + saved.getPagesTranslated());
             logged = true;
         }
         if (saved.isPriority() != oldPriority) {
@@ -1410,6 +1469,15 @@ public class BookRequestService {
             // adjusts the number afterwards.
             if (request.getPagesRequested() != null) {
                 request.setPagesDelivered(request.getPagesRequested());
+            }
+            // Same for the OCR/translation phases, but only when they
+            // were never tracked (still 0) — an explicit count entered
+            // by the admin is kept.
+            if (request.getPagesOcr() == 0 && request.getPagesRequested() != null) {
+                request.setPagesOcr(request.getPagesRequested());
+            }
+            if (request.getPagesTranslated() == 0 && request.getPagesRequested() != null) {
+                request.setPagesTranslated(request.getPagesRequested());
             }
         } else {
             request.setCompletedDate(null);
@@ -1502,7 +1570,7 @@ public class BookRequestService {
         }
         if (!OPEN_STATUSES.contains(primary.getStatus())) {
             throw new BadRequestException(
-                    "Only open requests (New, In Progress, OCR) can be merged.");
+                    "Only open requests (New, In Progress, OCR, Translation, PDF Generation) can be merged.");
         }
         List<BookRequest> secondaries = new ArrayList<>();
         java.util.Set<Long> seen = new java.util.HashSet<>();
@@ -1517,7 +1585,7 @@ public class BookRequestService {
             }
             if (!OPEN_STATUSES.contains(secondary.getStatus())) {
                 throw new BadRequestException(
-                        "Only open requests (New, In Progress, OCR) can be merged.");
+                        "Only open requests (New, In Progress, OCR, Translation, PDF Generation) can be merged.");
             }
             if (!titlesSimilar(primary.getBookTitle(), secondary.getBookTitle())) {
                 throw new BadRequestException(
@@ -1575,6 +1643,12 @@ public class BookRequestService {
             secondary.setPagesDelivered(secondary.getPagesRequested() != null
                     ? secondary.getPagesRequested()
                     : primary.getPagesDelivered());
+            secondary.setPagesOcr(secondary.getPagesRequested() != null
+                    ? secondary.getPagesRequested()
+                    : primary.getPagesOcr());
+            secondary.setPagesTranslated(secondary.getPagesRequested() != null
+                    ? secondary.getPagesRequested()
+                    : primary.getPagesTranslated());
             BookRequest saved = requestRepository.save(secondary);
             logEvent(saved, "STATUS_CHANGED",
                     "Status: " + label(oldStatus) + " → Completed (merged into \""
@@ -1783,7 +1857,8 @@ public class BookRequestService {
             return List.of();
         }
         java.util.Set<String> meaningful = java.util.Set.of(
-                "STATUS_CHANGED", "PAGES_UPDATED", "NOTE_ADDED", "PRIORITY_CHANGED");
+                "STATUS_CHANGED", "PAGES_UPDATED", "OCR_UPDATED", "TRANSLATION_UPDATED",
+                "NOTE_ADDED", "PRIORITY_CHANGED");
         return eventRepository.findByRequestIdInOrderByCreatedAtDesc(ids).stream()
                 .filter(e -> meaningful.contains(e.getEventType()))
                 .limit(15)
@@ -1808,13 +1883,16 @@ public class BookRequestService {
                 countStatus(all, RequestStatus.COMPLETED),
                 countStatus(all, RequestStatus.REJECTED),
                 pagesRequested,
-                pagesDelivered);
+                pagesDelivered,
+                countStatus(all, RequestStatus.TRANSLATION),
+                countStatus(all, RequestStatus.PDF_GENERATION));
     }
 
     /**
      * Bulk update: applies the non-null fields (status, pagesDelivered,
-     * addPages, priority, dueDate, category) to every listed request.
-     * Unknown ids are skipped.
+     * addPages, pagesOcr, addOcrPages, pagesTranslated,
+     * addTranslatedPages, priority, dueDate, category) to every listed
+     * request. Unknown ids are skipped.
      * Completing a request sets its completed date and emails the user.
      */
     @Transactional
@@ -1829,6 +1907,8 @@ public class BookRequestService {
             boolean wasCompleted = request.getStatus() == RequestStatus.COMPLETED;
             RequestStatus oldStatus = request.getStatus();
             int oldPages = request.getPagesDelivered();
+            int oldOcrPages = request.getPagesOcr();
+            int oldTranslatedPages = request.getPagesTranslated();
             boolean oldPriority = request.isPriority();
             if (dto.status() != null) {
                 if (dto.status() == RequestStatus.COMPLETED) {
@@ -1837,6 +1917,14 @@ public class BookRequestService {
                     }
                     if (dto.pagesDelivered() == null && request.getPagesRequested() != null) {
                         request.setPagesDelivered(request.getPagesRequested());
+                    }
+                    if (dto.pagesOcr() == null && request.getPagesOcr() == 0
+                            && request.getPagesRequested() != null) {
+                        request.setPagesOcr(request.getPagesRequested());
+                    }
+                    if (dto.pagesTranslated() == null && request.getPagesTranslated() == 0
+                            && request.getPagesRequested() != null) {
+                        request.setPagesTranslated(request.getPagesRequested());
                     }
                 } else {
                     request.setCompletedDate(null);
@@ -1852,6 +1940,20 @@ public class BookRequestService {
                 // shape the progress sparkline parser relies on.
                 request.setPagesDelivered(
                         Math.max(0, request.getPagesDelivered() + dto.addPages()));
+            }
+            if (dto.pagesOcr() != null) {
+                request.setPagesOcr(dto.pagesOcr());
+            }
+            if (dto.addOcrPages() != null) {
+                request.setPagesOcr(
+                        Math.max(0, request.getPagesOcr() + dto.addOcrPages()));
+            }
+            if (dto.pagesTranslated() != null) {
+                request.setPagesTranslated(dto.pagesTranslated());
+            }
+            if (dto.addTranslatedPages() != null) {
+                request.setPagesTranslated(
+                        Math.max(0, request.getPagesTranslated() + dto.addTranslatedPages()));
             }
             if (dto.priority() != null) {
                 request.setPriority(dto.priority());
@@ -1878,6 +1980,15 @@ public class BookRequestService {
             if (saved.getPagesDelivered() != oldPages) {
                 logEvent(saved, "PAGES_UPDATED",
                         "Bulk update — Pages delivered: " + oldPages + " → " + saved.getPagesDelivered());
+            }
+            if (saved.getPagesOcr() != oldOcrPages) {
+                logEvent(saved, "OCR_UPDATED",
+                        "Bulk update — Pages OCR'd: " + oldOcrPages + " → " + saved.getPagesOcr());
+            }
+            if (saved.getPagesTranslated() != oldTranslatedPages) {
+                logEvent(saved, "TRANSLATION_UPDATED",
+                        "Bulk update — Pages translated: " + oldTranslatedPages + " → "
+                                + saved.getPagesTranslated());
             }
             if (saved.isPriority() != oldPriority) {
                 logEvent(saved, "PRIORITY_CHANGED",
@@ -1914,6 +2025,42 @@ public class BookRequestService {
         if (pagesDelivered != oldPages) {
             logEvent(saved, "PAGES_UPDATED",
                     "Pages delivered: " + oldPages + " → " + pagesDelivered);
+        }
+        return toAdminResponse(saved);
+    }
+
+    /** Admin sets the OCR'd page count (Update Progress popup). */
+    @Transactional
+    public AdminBookRequestResponse updatePagesOcr(Long id, int pagesOcr) {
+        BookRequest request = getRequest(id);
+        if (pagesOcr < 0) {
+            throw new BadRequestException("pagesOcr cannot be negative.");
+        }
+        int oldPages = request.getPagesOcr();
+        // No upper bound: OCR'd pages can exceed the requested estimate.
+        request.setPagesOcr(pagesOcr);
+        BookRequest saved = requestRepository.save(request);
+        if (pagesOcr != oldPages) {
+            logEvent(saved, "OCR_UPDATED",
+                    "Pages OCR'd: " + oldPages + " → " + pagesOcr);
+        }
+        return toAdminResponse(saved);
+    }
+
+    /** Admin sets the translated page count (Update Progress popup). */
+    @Transactional
+    public AdminBookRequestResponse updatePagesTranslated(Long id, int pagesTranslated) {
+        BookRequest request = getRequest(id);
+        if (pagesTranslated < 0) {
+            throw new BadRequestException("pagesTranslated cannot be negative.");
+        }
+        int oldPages = request.getPagesTranslated();
+        // No upper bound: translated pages can exceed the requested estimate.
+        request.setPagesTranslated(pagesTranslated);
+        BookRequest saved = requestRepository.save(request);
+        if (pagesTranslated != oldPages) {
+            logEvent(saved, "TRANSLATION_UPDATED",
+                    "Pages translated: " + oldPages + " → " + pagesTranslated);
         }
         return toAdminResponse(saved);
     }
@@ -2139,6 +2286,16 @@ public class BookRequestService {
         if (delivered < 0) {
             throw new BadRequestException("pagesDelivered cannot be negative.");
         }
+        Integer pagesOcr = parseInt(value(row, columns, "pagesocr"), "pagesOcr");
+        int ocrPages = pagesOcr == null ? 0 : pagesOcr;
+        if (ocrPages < 0) {
+            throw new BadRequestException("pagesOcr cannot be negative.");
+        }
+        Integer pagesTranslated = parseInt(value(row, columns, "pagestranslated"), "pagesTranslated");
+        int translatedPages = pagesTranslated == null ? 0 : pagesTranslated;
+        if (translatedPages < 0) {
+            throw new BadRequestException("pagesTranslated cannot be negative.");
+        }
         // No upper bound: delivered pages can exceed the requested estimate.
         LocalDate requestDate = parseDate(value(row, columns, "requestdate"));
         RequestStatus status = parseStatus(value(row, columns, "status"));
@@ -2155,10 +2312,18 @@ public class BookRequestService {
             request.setRequestDate(requestDate.atStartOfDay());
         }
         request.setPagesDelivered(delivered);
+        request.setPagesOcr(ocrPages);
+        request.setPagesTranslated(translatedPages);
         request.setStatus(status);
         if (status == RequestStatus.COMPLETED) {
             if (delivered == 0 && pagesRequested != null) {
                 request.setPagesDelivered(pagesRequested);
+            }
+            if (ocrPages == 0 && pagesRequested != null) {
+                request.setPagesOcr(pagesRequested);
+            }
+            if (translatedPages == 0 && pagesRequested != null) {
+                request.setPagesTranslated(pagesRequested);
             }
             LocalDate completedDate = parseDate(value(row, columns, "completeddate"));
             request.setCompletedDate(completedDate != null
@@ -2257,7 +2422,8 @@ public class BookRequestService {
             return RequestStatus.valueOf(v);
         } catch (IllegalArgumentException e) {
             throw new BadRequestException("status '" + s.trim()
-                    + "' is not valid (use NEW, IN_PROGRESS, OCR, REJECTED or COMPLETED).");
+                    + "' is not valid (use NEW, IN_PROGRESS, OCR, TRANSLATION, "
+                    + "PDF_GENERATION, REJECTED or COMPLETED).");
         }
     }
 

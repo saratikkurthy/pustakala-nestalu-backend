@@ -2228,4 +2228,275 @@ class BookRequestServiceTest {
                 .with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).toString();
         assertEquals(thisMonday, d.trends().weekLabels().get(7));
     }
+
+    // ---- v43: TRANSLATION / PDF_GENERATION statuses + phase pages ----
+
+    @Test
+    void updateStatus_toTranslation_setsStatusAndClearsCompletedDate() {
+        BookRequest request = sampleRequest(300);
+        request.setStatus(RequestStatus.OCR);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+
+        AdminBookRequestResponse response =
+                requestService.updateStatus(1L, RequestStatus.TRANSLATION);
+
+        assertEquals("TRANSLATION", response.status());
+        assertNull(response.completedDate());
+    }
+
+    @Test
+    void updateStatus_toPdfGeneration_setsStatusAndClearsCompletedDate() {
+        BookRequest request = sampleRequest(300);
+        request.setStatus(RequestStatus.TRANSLATION);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+
+        AdminBookRequestResponse response =
+                requestService.updateStatus(1L, RequestStatus.PDF_GENERATION);
+
+        assertEquals("PDF_GENERATION", response.status());
+        assertNull(response.completedDate());
+    }
+
+    @Test
+    void updateStatus_toCompleted_autoFillsOcrAndTranslatedWhenZero() {
+        BookRequest request = sampleRequest(300);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+
+        AdminBookRequestResponse response =
+                requestService.updateStatus(1L, RequestStatus.COMPLETED);
+
+        assertEquals(300, response.pagesDelivered());
+        assertEquals(300, response.pagesOcr());
+        assertEquals(300, response.pagesTranslated());
+    }
+
+    @Test
+    void updateStatus_toCompleted_keepsExplicitOcrAndTranslated() {
+        BookRequest request = sampleRequest(300);
+        request.setPagesOcr(280);
+        request.setPagesTranslated(260);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+
+        AdminBookRequestResponse response =
+                requestService.updateStatus(1L, RequestStatus.COMPLETED);
+
+        assertEquals(300, response.pagesDelivered());
+        assertEquals(280, response.pagesOcr());
+        assertEquals(260, response.pagesTranslated());
+    }
+
+    @Test
+    void updatePagesOcr_withinBounds_ok() {
+        BookRequest request = sampleRequest(300);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+
+        AdminBookRequestResponse response = requestService.updatePagesOcr(1L, 120);
+
+        assertEquals(120, response.pagesOcr());
+    }
+
+    @Test
+    void updatePagesOcr_negative_throwsBadRequest() {
+        BookRequest request = sampleRequest(300);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+
+        assertThrows(BadRequestException.class,
+                () -> requestService.updatePagesOcr(1L, -1));
+    }
+
+    @Test
+    void updatePagesOcr_logsOcrUpdatedEvent() {
+        BookRequest request = sampleRequest(300);
+        ReflectionTestUtils.setField(request, "id", 1L);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+
+        requestService.updatePagesOcr(1L, 120);
+
+        var captor = ArgumentCaptor.forClass(RequestEvent.class);
+        verify(eventRepository).save(captor.capture());
+        assertEquals("OCR_UPDATED", captor.getValue().getEventType());
+        assertEquals("Pages OCR'd: 0 → 120", captor.getValue().getDescription());
+    }
+
+    @Test
+    void updatePagesTranslated_withinBounds_ok() {
+        BookRequest request = sampleRequest(300);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+
+        AdminBookRequestResponse response = requestService.updatePagesTranslated(1L, 90);
+
+        assertEquals(90, response.pagesTranslated());
+    }
+
+    @Test
+    void updatePagesTranslated_negative_throwsBadRequest() {
+        BookRequest request = sampleRequest(300);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+
+        assertThrows(BadRequestException.class,
+                () -> requestService.updatePagesTranslated(1L, -1));
+    }
+
+    @Test
+    void updatePagesTranslated_logsTranslationUpdatedEvent() {
+        BookRequest request = sampleRequest(300);
+        ReflectionTestUtils.setField(request, "id", 1L);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+
+        requestService.updatePagesTranslated(1L, 90);
+
+        var captor = ArgumentCaptor.forClass(RequestEvent.class);
+        verify(eventRepository).save(captor.capture());
+        assertEquals("TRANSLATION_UPDATED", captor.getValue().getEventType());
+        assertEquals("Pages translated: 0 → 90", captor.getValue().getDescription());
+    }
+
+    @Test
+    void updateRequest_setsPhasePages() {
+        BookRequest request = sampleRequest(300);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+
+        AdminBookRequestResponse response = requestService.updateRequest(1L,
+                new UpdateBookRequestRequest("Ram Kumar", "ram@example.com",
+                        "Gitagovinda", 300, 0, null, null, null,
+                        RequestStatus.TRANSLATION, null, null, null, null, null, null,
+                        null, null, 200, 120));
+
+        assertEquals("TRANSLATION", response.status());
+        assertEquals(200, response.pagesOcr());
+        assertEquals(120, response.pagesTranslated());
+    }
+
+    @Test
+    void bulkUpdate_absolutePhasePages_setsValues() {
+        BookRequest a = sampleRequest(300);
+        ReflectionTestUtils.setField(a, "id", 1L);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(a));
+
+        var updated = requestService.bulkUpdate(new BulkUpdateRequest(
+                List.of(1L), null, null, null, null, null, null, 150, null, 80, null));
+
+        assertEquals(150, updated.get(0).pagesOcr());
+        assertEquals(80, updated.get(0).pagesTranslated());
+    }
+
+    @Test
+    void bulkUpdate_addOcrAndTranslatedPages_flooredAtZero() {
+        BookRequest a = sampleRequest(300);
+        ReflectionTestUtils.setField(a, "id", 1L);
+        a.setPagesOcr(10);
+        a.setPagesTranslated(5);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(a));
+
+        var updated = requestService.bulkUpdate(new BulkUpdateRequest(
+                List.of(1L), null, null, null, null, null, null, null, -50, null, -50));
+
+        assertEquals(0, updated.get(0).pagesOcr());
+        assertEquals(0, updated.get(0).pagesTranslated());
+    }
+
+    @Test
+    void bulkUpdate_toCompleted_autoFillsPhasePages() {
+        BookRequest a = sampleRequest(300);
+        ReflectionTestUtils.setField(a, "id", 1L);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(a));
+
+        var updated = requestService.bulkUpdate(new BulkUpdateRequest(
+                List.of(1L), RequestStatus.COMPLETED, null, null, null, null));
+
+        assertEquals("COMPLETED", updated.get(0).status());
+        assertEquals(300, updated.get(0).pagesDelivered());
+        assertEquals(300, updated.get(0).pagesOcr());
+        assertEquals(300, updated.get(0).pagesTranslated());
+    }
+
+    @Test
+    void dashboard_phaseTotalsAndStatusCounts() {
+        BookRequest a = sampleRequest(300);
+        a.setStatus(RequestStatus.TRANSLATION);
+        a.setPagesOcr(300);
+        a.setPagesTranslated(120);
+        BookRequest b = sampleRequest(100);
+        b.setStatus(RequestStatus.PDF_GENERATION);
+        b.setPagesOcr(100);
+        b.setPagesTranslated(100);
+        BookRequest c = sampleRequest(50);
+        c.setPagesOcr(10);
+        when(requestRepository.findAll()).thenReturn(List.of(a, b, c));
+        when(userRepository.count()).thenReturn(1L);
+        when(userRepository.countByEnabledTrue()).thenReturn(1L);
+        when(userRepository.findAllByOrderByCreatedAtAsc()).thenReturn(List.of(user));
+        when(requestRepository.findTop8ByDeletedFalseOrderByCreatedAtDesc())
+                .thenReturn(List.of(a, b, c));
+
+        var d = requestService.dashboard();
+
+        assertEquals(1, d.translation());
+        assertEquals(1, d.pdfGeneration());
+        assertEquals(410, d.totalPagesOcr());
+        assertEquals(220, d.totalPagesTranslated());
+        assertEquals(1, d.users().get(0).translation());
+        assertEquals(1, d.users().get(0).pdfGeneration());
+    }
+
+    @Test
+    void summary_countsTranslationAndPdfGeneration() {
+        BookRequest a = sampleRequest(300);
+        a.setStatus(RequestStatus.TRANSLATION);
+        BookRequest b = sampleRequest(100);
+        b.setStatus(RequestStatus.PDF_GENERATION);
+        when(requestRepository.findAll()).thenReturn(List.of(a, b));
+
+        var s = requestService.summary();
+
+        assertEquals(1, s.translation());
+        assertEquals(1, s.pdfGeneration());
+    }
+
+    @Test
+    void updateStatus_completingPrimary_propagatesPhasePagesToMerged() {
+        BookRequest primary = sampleRequest(300);
+        ReflectionTestUtils.setField(primary, "id", 1L);
+        BookRequest secondary = sampleRequest(250);
+        ReflectionTestUtils.setField(secondary, "id", 2L);
+        secondary.setMergedIntoId(1L);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(primary));
+        when(requestRepository.findByMergedIntoId(1L)).thenReturn(List.of(secondary));
+
+        requestService.updateStatus(1L, RequestStatus.COMPLETED);
+
+        assertEquals(250, secondary.getPagesOcr());
+        assertEquals(250, secondary.getPagesTranslated());
+    }
+
+    @Test
+    void adminCreateRequest_withPhasePages_setsValues() {
+        when(userRepository.findById(7L)).thenReturn(Optional.of(user));
+
+        AdminBookRequestResponse response = requestService.adminCreateRequest(
+                new AdminCreateBookRequestRequest(7L, "Ram Kumar", "ram@example.com",
+                        "Gitagovinda", 300, 0, null, null, null,
+                        RequestStatus.TRANSLATION, null, null, null, null, null, null, null,
+                        null, 300, 140));
+
+        assertEquals("TRANSLATION", response.status());
+        assertEquals(300, response.pagesOcr());
+        assertEquals(140, response.pagesTranslated());
+    }
+
+    @Test
+    void importRequests_withPhaseColumns_setsPhasePages() {
+        when(userRepository.findByLoginId("ram")).thenReturn(Optional.of(user));
+        String csv = "loginId,bookTitle,pagesRequested,pagesOcr,pagesTranslated,status\n"
+                + "ram,Gitagovinda,300,300,120,TRANSLATION\n";
+
+        var result = requestService.importRequests(csv);
+
+        assertEquals(1, result.imported());
+        var captor = ArgumentCaptor.forClass(BookRequest.class);
+        verify(requestRepository).save(captor.capture());
+        assertEquals(RequestStatus.TRANSLATION, captor.getValue().getStatus());
+        assertEquals(300, captor.getValue().getPagesOcr());
+        assertEquals(120, captor.getValue().getPagesTranslated());
+    }
 }

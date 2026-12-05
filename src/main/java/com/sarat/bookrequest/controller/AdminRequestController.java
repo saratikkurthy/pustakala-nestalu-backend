@@ -17,6 +17,8 @@ import com.sarat.bookrequest.dto.MergeSuggestionResponse;
 import com.sarat.bookrequest.dto.NoteResponse;
 import com.sarat.bookrequest.dto.NoteSearchResponse;
 import com.sarat.bookrequest.dto.PagesDeliveredRequest;
+import com.sarat.bookrequest.dto.PagesOcrRequest;
+import com.sarat.bookrequest.dto.PagesTranslatedRequest;
 import com.sarat.bookrequest.dto.PriorityRequest;
 import com.sarat.bookrequest.dto.RequestEventResponse;
 import com.sarat.bookrequest.dto.StatusRequest;
@@ -91,6 +93,19 @@ public class AdminRequestController {
     public ResponseEntity<AdminBookRequestResponse> updatePagesDelivered(
             @PathVariable Long id, @Valid @RequestBody PagesDeliveredRequest request) {
         return ResponseEntity.ok(requestService.updatePagesDelivered(id, request.pagesDelivered()));
+    }
+
+    @PatchMapping("/{id}/pages-ocr")
+    public ResponseEntity<AdminBookRequestResponse> updatePagesOcr(
+            @PathVariable Long id, @Valid @RequestBody PagesOcrRequest request) {
+        return ResponseEntity.ok(requestService.updatePagesOcr(id, request.pagesOcr()));
+    }
+
+    @PatchMapping("/{id}/pages-translated")
+    public ResponseEntity<AdminBookRequestResponse> updatePagesTranslated(
+            @PathVariable Long id, @Valid @RequestBody PagesTranslatedRequest request) {
+        return ResponseEntity.ok(
+                requestService.updatePagesTranslated(id, request.pagesTranslated()));
     }
 
     @PatchMapping("/{id}/completed-date")

@@ -33,7 +33,9 @@ public record BookRequestResponse(
         Long mergedIntoId,
         Long assigneeId,
         String assigneeName,
-        List<BookFileResponse> files
+        List<BookFileResponse> files,
+        int pagesOcr,
+        int pagesTranslated
 ) {
     public static BookRequestResponse from(BookRequest request) {
         return from(request, 0, List.of());
@@ -82,7 +84,9 @@ public record BookRequestResponse(
                 request.getMergedIntoId(),
                 request.getAssigneeId(),
                 assigneeName,
-                files == null ? List.of() : files
+                files == null ? List.of() : files,
+                request.getPagesOcr(),
+                request.getPagesTranslated()
         );
     }
 }

@@ -45,6 +45,16 @@ public class BookRequest {
     @Column(nullable = false)
     private int pagesDelivered = 0;
 
+    // Pages put through OCR so far. columnDefinition carries a DB
+    // default so Hibernate can add this NOT NULL column to a table
+    // that already has rows.
+    @Column(nullable = false, columnDefinition = "integer not null default 0")
+    private int pagesOcr = 0;
+
+    // Pages translated so far (same DB-default reasoning as pagesOcr).
+    @Column(nullable = false, columnDefinition = "integer not null default 0")
+    private int pagesTranslated = 0;
+
     @Column(length = 1000)
     private String bookLink;
 
@@ -113,6 +123,8 @@ public class BookRequest {
         this.notes = notes;
         this.status = RequestStatus.NEW;
         this.pagesDelivered = 0;
+        this.pagesOcr = 0;
+        this.pagesTranslated = 0;
         this.requestDate = LocalDateTime.now();
     }
 
@@ -195,6 +207,22 @@ public class BookRequest {
 
     public void setPagesDelivered(int pagesDelivered) {
         this.pagesDelivered = pagesDelivered;
+    }
+
+    public int getPagesOcr() {
+        return pagesOcr;
+    }
+
+    public void setPagesOcr(int pagesOcr) {
+        this.pagesOcr = pagesOcr;
+    }
+
+    public int getPagesTranslated() {
+        return pagesTranslated;
+    }
+
+    public void setPagesTranslated(int pagesTranslated) {
+        this.pagesTranslated = pagesTranslated;
     }
 
     public String getBookLink() {

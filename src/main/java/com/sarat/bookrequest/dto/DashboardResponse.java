@@ -38,7 +38,11 @@ public record DashboardResponse(
         int pagesDeliveredToday,
         LocalDate rangeFrom,
         LocalDate rangeTo,
-        Trends trends
+        Trends trends,
+        long translation,
+        long pdfGeneration,
+        long totalPagesOcr,
+        long totalPagesTranslated
 ) {
     /** Pre-forecast constructor kept for older call sites and tests. */
     public DashboardResponse(
@@ -75,7 +79,7 @@ public record DashboardResponse(
                 monthlyPages, avgCompletionDays, pendingPages, oldestPending,
                 overdueCount, overdueRequests, dueThisWeek, updatedToday,
                 staleCount, staleRequests, categoryCounts, languageCounts,
-                null, null, 0, null, null, null);
+                null, null, 0, null, null, null, 0, 0, 0, 0);
     }
 
     /** Pre-daily-target constructor kept for older call sites and tests. */
@@ -114,7 +118,7 @@ public record DashboardResponse(
                 monthlyPages, avgCompletionDays, pendingPages, oldestPending,
                 overdueCount, overdueRequests, dueThisWeek, updatedToday,
                 staleCount, staleRequests, categoryCounts, languageCounts,
-                forecast, null, 0, null, null, null);
+                forecast, null, 0, null, null, null, 0, 0, 0, 0);
     }
 
     /** Pre-range/trends constructor kept for older call sites and tests. */
@@ -155,7 +159,8 @@ public record DashboardResponse(
                 monthlyPages, avgCompletionDays, pendingPages, oldestPending,
                 overdueCount, overdueRequests, dueThisWeek, updatedToday,
                 staleCount, staleRequests, categoryCounts, languageCounts,
-                forecast, dailyTargetPages, pagesDeliveredToday, null, null, null);
+                forecast, dailyTargetPages, pagesDeliveredToday, null, null, null,
+                0, 0, 0, 0);
     }
 
     /**
@@ -208,6 +213,8 @@ public record DashboardResponse(
             long notStarted,
             long inProgress,
             long ocr,
+            long translation,
+            long pdfGeneration,
             long completed,
             long rejected,
             long pagesRequested,

@@ -24,7 +24,7 @@ public class StatusCheckConstraintFix implements CommandLineRunner {
     private static final Logger log = LoggerFactory.getLogger(StatusCheckConstraintFix.class);
 
     private static final String VALUES =
-            "'NEW','IN_PROGRESS','OCR','REJECTED','COMPLETED'";
+            "'NEW','IN_PROGRESS','OCR','TRANSLATION','PDF_GENERATION','REJECTED','COMPLETED'";
 
     private final JdbcTemplate jdbc;
 
@@ -45,7 +45,7 @@ public class StatusCheckConstraintFix implements CommandLineRunner {
             }
             jdbc.execute("ALTER TABLE book_requests ADD CONSTRAINT book_requests_status_check "
                     + "CHECK (status IN (" + VALUES + "))");
-            log.info("Status check constraint refreshed (dropped {}, re-added with OCR).",
+            log.info("Status check constraint refreshed (dropped {}, re-added with OCR, TRANSLATION, PDF_GENERATION).",
                     constraints.size());
         } catch (Exception e) {
             // Non-Postgres database (e.g. tests) or table not created yet:

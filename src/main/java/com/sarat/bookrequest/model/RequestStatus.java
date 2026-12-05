@@ -4,6 +4,8 @@ public enum RequestStatus {
     NEW,
     IN_PROGRESS,
     OCR,
+    TRANSLATION,
+    PDF_GENERATION,
     REJECTED,
     COMPLETED
 }

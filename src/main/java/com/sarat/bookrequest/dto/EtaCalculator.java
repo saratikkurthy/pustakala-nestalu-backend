@@ -18,7 +18,9 @@ final class EtaCalculator {
 
     static LocalDateTime estimate(BookRequest request) {
         if (request.getStatus() != RequestStatus.IN_PROGRESS
-                && request.getStatus() != RequestStatus.OCR) {
+                && request.getStatus() != RequestStatus.OCR
+                && request.getStatus() != RequestStatus.TRANSLATION
+                && request.getStatus() != RequestStatus.PDF_GENERATION) {
             return null;
         }
         Integer requested = request.getPagesRequested();

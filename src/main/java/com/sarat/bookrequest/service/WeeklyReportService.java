@@ -87,7 +87,9 @@ public class WeeklyReportService {
         List<BookRequest> open = all.stream()
                 .filter(r -> r.getStatus() == RequestStatus.NEW
                         || r.getStatus() == RequestStatus.IN_PROGRESS
-                        || r.getStatus() == RequestStatus.OCR)
+                        || r.getStatus() == RequestStatus.OCR
+                        || r.getStatus() == RequestStatus.TRANSLATION
+                        || r.getStatus() == RequestStatus.PDF_GENERATION)
                 .toList();
         List<BookRequest> waitingLongest = open.stream()
                 .sorted(Comparator.comparing(BookRequest::getRequestDate))
@@ -118,7 +120,10 @@ public class WeeklyReportService {
         sb.append("  Not started: ")
                 .append(count(open, RequestStatus.NEW))
                 .append(", In progress: ").append(count(open, RequestStatus.IN_PROGRESS))
-                .append(", OCR: ").append(count(open, RequestStatus.OCR)).append("\n");
+                .append(", OCR: ").append(count(open, RequestStatus.OCR))
+                .append(", Translation: ").append(count(open, RequestStatus.TRANSLATION))
+                .append(", PDF Generation: ").append(count(open, RequestStatus.PDF_GENERATION))
+                .append("\n");
 
         sb.append("\nWaiting longest:\n");
         if (waitingLongest.isEmpty()) {
