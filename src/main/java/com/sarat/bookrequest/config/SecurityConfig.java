@@ -60,6 +60,8 @@ public class SecurityConfig {
                                 .hasRole("ADMIN")
                         .requestMatchers("/api/admin/backup", "/api/admin/backup/**")
                                 .hasRole("ADMIN")
+                        .requestMatchers("/api/admin/presence",
+                                "/api/admin/presence/**").hasRole("ADMIN")
                         // Everything else under /api/admin/** (requests
                         // read/update/status/pages/notes/priority/bulk,
                         // dashboard, notifications, activity) is open to
