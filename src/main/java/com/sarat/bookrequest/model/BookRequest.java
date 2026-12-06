@@ -153,6 +153,13 @@ public class BookRequest {
         return user;
     }
 
+    /** Reassign ownership of this request to another user (admin
+     *  reassign feature — books loaded under a placeholder user are
+     *  moved to the real user once their account exists). */
+    public void setUser(AppUser user) {
+        this.user = user;
+    }
+
     public String getPersonName() {
         return personName;
     }

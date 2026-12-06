@@ -5,11 +5,13 @@ import com.sarat.bookrequest.dto.AdminCreateBookRequestRequest;
 import com.sarat.bookrequest.dto.BatchCompleteRequest;
 import com.sarat.bookrequest.dto.BookFileResponse;
 import com.sarat.bookrequest.dto.BookRequestResponse;
+import com.sarat.bookrequest.dto.BulkReassignRequest;
 import com.sarat.bookrequest.dto.BulkUpdateRequest;
 import com.sarat.bookrequest.dto.CreateBookFileRequest;
 import com.sarat.bookrequest.dto.CreateBookRequestRequest;
 import com.sarat.bookrequest.dto.MergeRequestsRequest;
 import com.sarat.bookrequest.dto.ProgressPoint;
+import com.sarat.bookrequest.dto.ReassignAllRequest;
 import com.sarat.bookrequest.exception.ConflictException;
 import com.sarat.bookrequest.dto.UpdateBookRequestRequest;
 import com.sarat.bookrequest.exception.BadRequestException;
@@ -55,6 +57,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -2498,5 +2501,169 @@ class BookRequestServiceTest {
         assertEquals(RequestStatus.TRANSLATION, captor.getValue().getStatus());
         assertEquals(300, captor.getValue().getPagesOcr());
         assertEquals(120, captor.getValue().getPagesTranslated());
+    }
+
+    // ---- v44: reassign book ownership between users ----
+
+    private AppUser targetUser() {
+        AppUser target = new AppUser("sita", "Sita Devi",
+                "sita@example.com", "hash", Role.USER);
+        ReflectionTestUtils.setField(target, "id", 8L);
+        return target;
+    }
+
+    @Test
+    void reassignRequest_toAnotherUser_movesOwnerAndLogsEvent() {
+        BookRequest request = sampleRequest(300);
+        ReflectionTestUtils.setField(request, "id", 1L);
+        AppUser target = targetUser();
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+        when(userRepository.findById(8L)).thenReturn(Optional.of(target));
+
+        var result = requestService.reassignRequest(1L, 8L);
+
+        assertEquals(target, request.getUser());
+        assertEquals(8L, result.userId());
+        assertEquals("Sita Devi", result.requesterDisplayName());
+        assertEquals("sita", result.requesterLoginId());
+        ArgumentCaptor<RequestEvent> captor = ArgumentCaptor.forClass(RequestEvent.class);
+        verify(eventRepository).save(captor.capture());
+        assertEquals("REASSIGNED", captor.getValue().getEventType());
+        assertEquals("Reassigned from Ram Kumar to Sita Devi",
+                captor.getValue().getDescription());
+    }
+
+    @Test
+    void reassignRequest_targetMissing_rejected() {
+        BookRequest request = sampleRequest(300);
+        ReflectionTestUtils.setField(request, "id", 1L);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+        when(userRepository.findById(404L)).thenReturn(Optional.empty());
+
+        assertThrows(BadRequestException.class,
+                () -> requestService.reassignRequest(1L, 404L));
+        assertEquals(user, request.getUser());
+    }
+
+    @Test
+    void reassignRequest_sameOwner_rejected() {
+        BookRequest request = sampleRequest(300);
+        ReflectionTestUtils.setField(request, "id", 1L);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+        // `user` from setUp owns the book and has id 7.
+        when(userRepository.findById(7L)).thenReturn(Optional.of(user));
+
+        assertThrows(BadRequestException.class,
+                () -> requestService.reassignRequest(1L, 7L));
+        assertEquals(user, request.getUser());
+    }
+
+    @Test
+    void reassignRequest_unknownBook_notFound() {
+        when(requestRepository.findById(99L)).thenReturn(Optional.empty());
+
+        assertThrows(NotFoundException.class,
+                () -> requestService.reassignRequest(99L, 8L));
+    }
+
+    @Test
+    void reassignRequest_completedBook_allowed() {
+        BookRequest request = sampleRequest(300);
+        ReflectionTestUtils.setField(request, "id", 1L);
+        request.setStatus(RequestStatus.COMPLETED);
+        AppUser target = targetUser();
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(request));
+        when(userRepository.findById(8L)).thenReturn(Optional.of(target));
+
+        var result = requestService.reassignRequest(1L, 8L);
+
+        assertEquals(target, request.getUser());
+        assertEquals("COMPLETED", result.status());
+    }
+
+    @Test
+    void bulkReassign_mixedOwners_movesAndSkips() {
+        AppUser target = targetUser();
+        BookRequest a = sampleRequest(300);
+        ReflectionTestUtils.setField(a, "id", 1L);
+        BookRequest b = new BookRequest(target, "Sita Devi", "sita@example.com",
+                "Bhagavata", 200, null, null);
+        ReflectionTestUtils.setField(b, "id", 2L);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(a));
+        when(requestRepository.findById(2L)).thenReturn(Optional.of(b));
+        when(requestRepository.findById(99L)).thenReturn(Optional.empty());
+        when(userRepository.findById(8L)).thenReturn(Optional.of(target));
+
+        var result = requestService.bulkReassign(
+                new BulkReassignRequest(List.of(1L, 2L, 99L), 8L));
+
+        assertEquals(1, result.moved());
+        assertEquals(2, result.skipped());
+        assertEquals(target, a.getUser());
+        assertEquals(target, b.getUser()); // already the target's, untouched
+        verify(eventRepository, times(1)).save(any(RequestEvent.class));
+    }
+
+    @Test
+    void bulkReassign_targetMissing_rejected() {
+        when(userRepository.findById(404L)).thenReturn(Optional.empty());
+
+        assertThrows(BadRequestException.class,
+                () -> requestService.bulkReassign(
+                        new BulkReassignRequest(List.of(1L), 404L)));
+    }
+
+    @Test
+    void bulkReassign_emptyIds_rejected() {
+        assertThrows(BadRequestException.class,
+                () -> requestService.bulkReassign(
+                        new BulkReassignRequest(List.of(), 8L)));
+        assertThrows(BadRequestException.class,
+                () -> requestService.bulkReassign(
+                        new BulkReassignRequest(null, 8L)));
+    }
+
+    @Test
+    void reassignAll_movesOnlyThatUsersBooks() {
+        AppUser target = targetUser();
+        BookRequest a = sampleRequest(300);
+        ReflectionTestUtils.setField(a, "id", 1L);
+        BookRequest b = sampleRequest(200);
+        ReflectionTestUtils.setField(b, "id", 2L);
+        when(userRepository.findById(7L)).thenReturn(Optional.of(user));
+        when(userRepository.findById(8L)).thenReturn(Optional.of(target));
+        when(requestRepository.findByUserIdAndDeletedFalseOrderByCreatedAtDesc(7L))
+                .thenReturn(List.of(a, b));
+
+        var result = requestService.reassignAll(new ReassignAllRequest(7L, 8L));
+
+        assertEquals(2, result.moved());
+        assertEquals(0, result.skipped());
+        assertEquals(target, a.getUser());
+        assertEquals(target, b.getUser());
+        verify(eventRepository, times(2)).save(any(RequestEvent.class));
+    }
+
+    @Test
+    void reassignAll_sameUser_rejected() {
+        assertThrows(BadRequestException.class,
+                () -> requestService.reassignAll(new ReassignAllRequest(7L, 7L)));
+    }
+
+    @Test
+    void reassignAll_unknownSource_rejected() {
+        when(userRepository.findById(404L)).thenReturn(Optional.empty());
+
+        assertThrows(BadRequestException.class,
+                () -> requestService.reassignAll(new ReassignAllRequest(404L, 8L)));
+    }
+
+    @Test
+    void reassignAll_unknownTarget_rejected() {
+        when(userRepository.findById(7L)).thenReturn(Optional.of(user));
+        when(userRepository.findById(404L)).thenReturn(Optional.empty());
+
+        assertThrows(BadRequestException.class,
+                () -> requestService.reassignAll(new ReassignAllRequest(7L, 404L)));
     }
 }

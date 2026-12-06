@@ -6,6 +6,7 @@ import com.sarat.bookrequest.dto.AssignRequest;
 import com.sarat.bookrequest.dto.BatchCompleteRequest;
 import com.sarat.bookrequest.dto.BookFileResponse;
 import com.sarat.bookrequest.dto.BookLinkRequest;
+import com.sarat.bookrequest.dto.BulkReassignRequest;
 import com.sarat.bookrequest.dto.BulkUpdateRequest;
 import com.sarat.bookrequest.dto.CompletedDateRequest;
 import com.sarat.bookrequest.dto.CreateBookFileRequest;
@@ -20,6 +21,9 @@ import com.sarat.bookrequest.dto.PagesDeliveredRequest;
 import com.sarat.bookrequest.dto.PagesOcrRequest;
 import com.sarat.bookrequest.dto.PagesTranslatedRequest;
 import com.sarat.bookrequest.dto.PriorityRequest;
+import com.sarat.bookrequest.dto.ReassignAllRequest;
+import com.sarat.bookrequest.dto.ReassignRequest;
+import com.sarat.bookrequest.dto.ReassignResultResponse;
 import com.sarat.bookrequest.dto.RequestEventResponse;
 import com.sarat.bookrequest.dto.StatusRequest;
 import com.sarat.bookrequest.dto.UpdateBookRequestRequest;
@@ -141,6 +145,38 @@ public class AdminRequestController {
             @PathVariable Long id, @RequestBody AssignRequest request) {
         return ResponseEntity.ok(
                 requestService.assignRequest(id, request.assigneeId()));
+    }
+
+    /**
+     * Reassign one book to a different owner (ADMIN-only — see
+     * SecurityConfig). For books loaded under a placeholder user
+     * before the real user's account existed.
+     */
+    @PatchMapping("/{id}/reassign")
+    public ResponseEntity<AdminBookRequestResponse> reassignRequest(
+            @PathVariable Long id, @Valid @RequestBody ReassignRequest request) {
+        return ResponseEntity.ok(
+                requestService.reassignRequest(id, request.userId()));
+    }
+
+    /**
+     * Reassign many books to one owner (ADMIN-only). Unknown ids and
+     * books already owned by the target user are skipped.
+     */
+    @PostMapping("/bulk-reassign")
+    public ResponseEntity<ReassignResultResponse> bulkReassign(
+            @Valid @RequestBody BulkReassignRequest request) {
+        return ResponseEntity.ok(requestService.bulkReassign(request));
+    }
+
+    /**
+     * Move every non-deleted book of one user to another user
+     * (ADMIN-only) — the placeholder-cleanup path.
+     */
+    @PostMapping("/reassign-all")
+    public ResponseEntity<ReassignResultResponse> reassignAll(
+            @Valid @RequestBody ReassignAllRequest request) {
+        return ResponseEntity.ok(requestService.reassignAll(request));
     }
 
     /** Attach a file/link to a book (e.g. Part 1 / Part 2 of a large book). */

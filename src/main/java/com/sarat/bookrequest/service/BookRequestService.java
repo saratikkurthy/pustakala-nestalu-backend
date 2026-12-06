@@ -6,6 +6,7 @@ import com.sarat.bookrequest.dto.AdminCreateBookRequestRequest;
 import com.sarat.bookrequest.dto.BatchCompleteRequest;
 import com.sarat.bookrequest.dto.BookFileResponse;
 import com.sarat.bookrequest.dto.BookRequestResponse;
+import com.sarat.bookrequest.dto.BulkReassignRequest;
 import com.sarat.bookrequest.dto.BulkUpdateRequest;
 import com.sarat.bookrequest.dto.CreateBookFileRequest;
 import com.sarat.bookrequest.dto.CreateBookRequestRequest;
@@ -17,6 +18,8 @@ import com.sarat.bookrequest.dto.MergeSuggestionResponse;
 import com.sarat.bookrequest.dto.NoteResponse;
 import com.sarat.bookrequest.dto.PlanTodayResponse;
 import com.sarat.bookrequest.dto.ProgressPoint;
+import com.sarat.bookrequest.dto.ReassignAllRequest;
+import com.sarat.bookrequest.dto.ReassignResultResponse;
 import com.sarat.bookrequest.dto.RequestEventResponse;
 import com.sarat.bookrequest.dto.RequestSummaryResponse;
 import com.sarat.bookrequest.dto.StaffResponse;
@@ -2143,6 +2146,117 @@ public class BookRequestService {
                     : "Assigned to " + assignee.getDisplayName());
         }
         return toAdminResponse(saved);
+    }
+
+    /**
+     * Resolve the target owner of a reassignment: the user must exist
+     * (any role — books normally belong to plain USERs, but an admin
+     * may also hold requests of their own).
+     */
+    private AppUser validateTargetOwner(Long userId) {
+        if (userId == null) {
+            throw new BadRequestException("userId is required.");
+        }
+        return userRepository.findById(userId)
+                .orElseThrow(() -> new BadRequestException(
+                        "Target user not found."));
+    }
+
+    /** Move one book to a new owner, save it and log the change. The
+     *  denormalized personName/email contact fields are left as they
+     *  are — only ownership (whose "My Requests" list it is) moves. */
+    private BookRequest moveToOwner(BookRequest request, AppUser newOwner) {
+        AppUser oldOwner = request.getUser();
+        request.setUser(newOwner);
+        BookRequest saved = requestRepository.save(request);
+        logEvent(saved, "REASSIGNED", "Reassigned from "
+                + (oldOwner == null ? "?" : oldOwner.getDisplayName())
+                + " to " + newOwner.getDisplayName());
+        return saved;
+    }
+
+    /**
+     * Reassign one book to a different owner. Books are often loaded
+     * by the admin under a placeholder user because the real user's
+     * account does not exist yet; once it is created the book moves
+     * over. Any status is allowed, including COMPLETED books and
+     * merged secondaries (mergedIntoId is left as-is). Reassigning
+     * to the current owner is rejected.
+     */
+    @Transactional
+    public AdminBookRequestResponse reassignRequest(Long id, Long userId) {
+        BookRequest request = getRequest(id);
+        AppUser newOwner = validateTargetOwner(userId);
+        if (request.getUser() != null
+                && userId.equals(request.getUser().getId())) {
+            throw new BadRequestException(
+                    "This book already belongs to " + newOwner.getDisplayName() + ".");
+        }
+        return toAdminResponse(moveToOwner(request, newOwner));
+    }
+
+    /**
+     * Reassign many books to one owner. Unknown ids and books already
+     * owned by the target user are skipped and counted.
+     */
+    @Transactional
+    public ReassignResultResponse bulkReassign(BulkReassignRequest dto) {
+        if (dto.ids() == null || dto.ids().isEmpty()) {
+            throw new BadRequestException("ids must not be empty.");
+        }
+        AppUser newOwner = validateTargetOwner(dto.userId());
+        int moved = 0;
+        int skipped = 0;
+        for (Long id : dto.ids()) {
+            if (id == null) {
+                skipped++;
+                continue;
+            }
+            var found = requestRepository.findById(id);
+            if (found.isEmpty()) {
+                skipped++;
+                continue;
+            }
+            BookRequest request = found.get();
+            if (request.getUser() != null
+                    && dto.userId().equals(request.getUser().getId())) {
+                skipped++;
+                continue;
+            }
+            moveToOwner(request, newOwner);
+            moved++;
+        }
+        return new ReassignResultResponse(moved, skipped);
+    }
+
+    /**
+     * Move every non-deleted book of one user to another user — the
+     * placeholder-cleanup path. Books in the recycle bin (deleted)
+     * stay with the source user.
+     */
+    @Transactional
+    public ReassignResultResponse reassignAll(ReassignAllRequest dto) {
+        if (dto.fromUserId() == null || dto.toUserId() == null) {
+            throw new BadRequestException("fromUserId and toUserId are required.");
+        }
+        if (dto.fromUserId().equals(dto.toUserId())) {
+            throw new BadRequestException(
+                    "Books cannot be transferred to the same user.");
+        }
+        AppUser from = userRepository.findById(dto.fromUserId())
+                .orElseThrow(() -> new BadRequestException(
+                        "Source user not found."));
+        AppUser to = validateTargetOwner(dto.toUserId());
+        List<BookRequest> books = requestRepository
+                .findByUserIdAndDeletedFalseOrderByCreatedAtDesc(from.getId());
+        int moved = 0;
+        if (books != null) {
+            for (BookRequest book : books) {
+                moveToOwner(book, to);
+                moved++;
+            }
+        }
+        return new ReassignResultResponse(moved, 0);
     }
 
     /** Staff members (ADMIN + HELPER) for the assignee dropdown. */

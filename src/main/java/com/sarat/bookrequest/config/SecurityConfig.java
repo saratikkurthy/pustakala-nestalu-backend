@@ -62,6 +62,14 @@ public class SecurityConfig {
                                 .hasRole("ADMIN")
                         .requestMatchers("/api/admin/presence",
                                 "/api/admin/presence/**").hasRole("ADMIN")
+                        // Ownership transfer is sensitive: reassigning a
+                        // book to another user is ADMIN-only (helpers
+                        // keep the staff-assignment feature instead).
+                        .requestMatchers(HttpMethod.PATCH,
+                                "/api/admin/requests/*/reassign").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.POST,
+                                "/api/admin/requests/bulk-reassign",
+                                "/api/admin/requests/reassign-all").hasRole("ADMIN")
                         // Everything else under /api/admin/** (requests
                         // read/update/status/pages/notes/priority/bulk,
                         // dashboard, notifications, activity) is open to
