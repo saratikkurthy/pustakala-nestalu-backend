@@ -2,6 +2,8 @@ package com.sarat.bookrequest.controller;
 
 import com.sarat.bookrequest.dto.DailyTargetRequest;
 import com.sarat.bookrequest.dto.DailyTargetResponse;
+import com.sarat.bookrequest.dto.PhaseTargetsRequest;
+import com.sarat.bookrequest.dto.PhaseTargetsResponse;
 import com.sarat.bookrequest.service.BookRequestService;
 import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
@@ -35,5 +37,20 @@ public class AdminSettingsController {
             @Valid @RequestBody DailyTargetRequest request) {
         return ResponseEntity.ok(new DailyTargetResponse(
                 requestService.setDailyTargetPages(request.pages())));
+    }
+
+    /** The per-phase daily targets (OCR / translation); null = unset. */
+    @GetMapping("/phase-targets")
+    public ResponseEntity<PhaseTargetsResponse> phaseTargets() {
+        return ResponseEntity.ok(requestService.getPhaseTargets());
+    }
+
+    /** Set the per-phase daily targets. Each field applies on its
+     *  own: null leaves it unchanged, 0 clears it, ≥ 1 sets it. */
+    @PutMapping("/phase-targets")
+    public ResponseEntity<PhaseTargetsResponse> setPhaseTargets(
+            @Valid @RequestBody PhaseTargetsRequest request) {
+        return ResponseEntity.ok(requestService.setPhaseTargets(
+                request.ocrPages(), request.translationPages()));
     }
 }

@@ -2,6 +2,7 @@ package com.sarat.bookrequest.service;
 
 import com.sarat.bookrequest.dto.AdminBookRequestResponse;
 import com.sarat.bookrequest.dto.AdminCreateBookRequestRequest;
+import com.sarat.bookrequest.dto.AdvanceRequest;
 import com.sarat.bookrequest.dto.BatchCompleteRequest;
 import com.sarat.bookrequest.dto.BookFileResponse;
 import com.sarat.bookrequest.dto.BookRequestResponse;
@@ -10,6 +11,7 @@ import com.sarat.bookrequest.dto.BulkUpdateRequest;
 import com.sarat.bookrequest.dto.CreateBookFileRequest;
 import com.sarat.bookrequest.dto.CreateBookRequestRequest;
 import com.sarat.bookrequest.dto.MergeRequestsRequest;
+import com.sarat.bookrequest.dto.PhaseStatResponse;
 import com.sarat.bookrequest.dto.ProgressPoint;
 import com.sarat.bookrequest.dto.ReassignAllRequest;
 import com.sarat.bookrequest.exception.ConflictException;
@@ -2665,5 +2667,422 @@ class BookRequestServiceTest {
 
         assertThrows(BadRequestException.class,
                 () -> requestService.reassignAll(new ReassignAllRequest(7L, 404L)));
+    }
+
+    // ---- v45: phase bottleneck stats ----
+
+    private static RequestEvent statusEvent(long requestId, String description,
+                                            LocalDateTime createdAt) {
+        RequestEvent e = new RequestEvent(requestId, "Gitagovinda",
+                "STATUS_CHANGED", description);
+        ReflectionTestUtils.setField(e, "createdAt", createdAt);
+        return e;
+    }
+
+    @Test
+    void parseStatusChange_parsesAllForms() {
+        var plain = BookRequestService.parseStatusChange("Status: New → OCR");
+        assertEquals(RequestStatus.NEW, plain[0]);
+        assertEquals(RequestStatus.OCR, plain[1]);
+
+        var bulk = BookRequestService.parseStatusChange(
+                "Bulk update — Status: OCR → Translation");
+        assertEquals(RequestStatus.OCR, bulk[0]);
+        assertEquals(RequestStatus.TRANSLATION, bulk[1]);
+
+        var merged = BookRequestService.parseStatusChange(
+                "Status: Translation → Completed (merged into \"Gitagovinda\")");
+        assertEquals(RequestStatus.TRANSLATION, merged[0]);
+        assertEquals(RequestStatus.COMPLETED, merged[1]);
+
+        var pdf = BookRequestService.parseStatusChange(
+                "Status: In Progress → PDF Generation");
+        assertEquals(RequestStatus.IN_PROGRESS, pdf[0]);
+        assertEquals(RequestStatus.PDF_GENERATION, pdf[1]);
+
+        assertNull(BookRequestService.parseStatusChange("Details edited"));
+        assertNull(BookRequestService.parseStatusChange("Pages delivered: 10 → 50"));
+        assertNull(BookRequestService.parseStatusChange(null));
+    }
+
+    @Test
+    void buildPhaseStats_countsAveragesAndPagesRemaining() {
+        LocalDateTime t0 = LocalDateTime.of(2026, 11, 1, 10, 0);
+        LocalDateTime now = t0.plusDays(9);
+        // Book A: NEW 2d → OCR 3d → TRANSLATION (still there, 4d).
+        BookRequest a = sampleRequest(100);
+        ReflectionTestUtils.setField(a, "id", 1L);
+        ReflectionTestUtils.setField(a, "createdAt", t0);
+        a.setStatus(RequestStatus.TRANSLATION);
+        a.setPagesTranslated(40);
+        // Book B: no history, still NEW since t0 → 9d in NEW.
+        BookRequest b = sampleRequest(50);
+        ReflectionTestUtils.setField(b, "id", 2L);
+        ReflectionTestUtils.setField(b, "createdAt", t0);
+        // Book C: NEW 1d → OCR (still there, 8d), 30/80 pages OCR'd.
+        BookRequest c = sampleRequest(80);
+        ReflectionTestUtils.setField(c, "id", 3L);
+        ReflectionTestUtils.setField(c, "createdAt", t0);
+        c.setStatus(RequestStatus.OCR);
+        c.setPagesOcr(30);
+        var events = List.of(
+                statusEvent(1L, "Status: New → OCR", t0.plusDays(2)),
+                statusEvent(1L, "Status: OCR → Translation", t0.plusDays(5)),
+                statusEvent(3L, "Bulk update — Status: New → OCR", t0.plusDays(1)));
+
+        var stats = BookRequestService.buildPhaseStats(List.of(a, b, c), events, now);
+
+        assertEquals(6, stats.size());
+        var byStatus = stats.stream().collect(java.util.stream.Collectors.toMap(
+                PhaseStatResponse::status, s -> s));
+        // NEW: A(2d) + B(9d) + C(1d) = 12/3 = 4.0; currently 1 (B).
+        assertEquals(1, byStatus.get("NEW").currentCount());
+        assertEquals(3, byStatus.get("NEW").booksMeasured());
+        assertEquals(4.0, byStatus.get("NEW").avgDaysInPhase(), 0.001);
+        // OCR: A(3d) + C(8d) = 11/2 = 5.5; currently 1 (C); 80−30 left.
+        assertEquals(1, byStatus.get("OCR").currentCount());
+        assertEquals(2, byStatus.get("OCR").booksMeasured());
+        assertEquals(5.5, byStatus.get("OCR").avgDaysInPhase(), 0.001);
+        assertEquals(50, byStatus.get("OCR").pagesRemaining());
+        // TRANSLATION: A(4d); currently 1; 100−40 left.
+        assertEquals(1, byStatus.get("TRANSLATION").currentCount());
+        assertEquals(4.0, byStatus.get("TRANSLATION").avgDaysInPhase(), 0.001);
+        assertEquals(60, byStatus.get("TRANSLATION").pagesRemaining());
+        // Untouched phases: no books measured → null average.
+        assertEquals(0, byStatus.get("PDF_GENERATION").currentCount());
+        assertNull(byStatus.get("PDF_GENERATION").avgDaysInPhase());
+        assertEquals(0, byStatus.get("COMPLETED").booksMeasured());
+        assertNull(byStatus.get("COMPLETED").avgDaysInPhase());
+    }
+
+    @Test
+    void phaseStats_serviceWiresRepositories() {
+        LocalDateTime t0 = LocalDateTime.of(2026, 11, 1, 10, 0);
+        BookRequest a = sampleRequest(100);
+        ReflectionTestUtils.setField(a, "id", 1L);
+        ReflectionTestUtils.setField(a, "createdAt", t0);
+        when(requestRepository.findAll()).thenReturn(List.of(a));
+        when(eventRepository.findByEventTypeOrderByCreatedAtAsc("STATUS_CHANGED"))
+                .thenReturn(List.of());
+
+        var stats = requestService.phaseStats();
+
+        assertEquals(6, stats.size());
+        assertEquals("NEW", stats.get(0).status()); // pipeline order
+        assertEquals(1, stats.get(0).currentCount());
+        assertEquals(1, stats.get(0).booksMeasured());
+    }
+
+    // ---- v45: reuse completed book ----
+
+    private BookRequest completedBook(long id, String title, String link) {
+        BookRequest r = sampleRequest(300);
+        ReflectionTestUtils.setField(r, "id", id);
+        r.setBookTitle(title);
+        r.setStatus(RequestStatus.COMPLETED);
+        r.setBookLink(link);
+        r.setCompletedDate(LocalDateTime.of(2026, 11, 15, 10, 0));
+        return r;
+    }
+
+    @Test
+    void allRequests_openBookWithCompletedTwin_getsReuseCandidate() {
+        BookRequest open = sampleRequest(300); // title "Gitagovinda"
+        ReflectionTestUtils.setField(open, "id", 1L);
+        BookRequest done = completedBook(2L, "Gita Govinda",
+                "https://example.com/gg.pdf");
+        when(requestRepository.findAllByDeletedFalseOrderByPriorityDescRequestDateAscCreatedAtAsc())
+                .thenReturn(List.of(open));
+        when(requestRepository.findByDeletedFalseAndStatusOrderByCompletedDateDesc(
+                RequestStatus.COMPLETED)).thenReturn(List.of(done));
+
+        var result = requestService.allRequests();
+
+        assertEquals(1, result.size());
+        var candidate = result.get(0).reuseCandidate();
+        assertNotNull(candidate);
+        assertEquals(2L, candidate.sourceId());
+        assertEquals("Gita Govinda", candidate.title());
+        assertEquals("Ram Kumar", candidate.ownerName());
+        assertEquals("https://example.com/gg.pdf", candidate.bookLink());
+        assertEquals(LocalDateTime.of(2026, 11, 15, 10, 0),
+                candidate.completedDate());
+    }
+
+    @Test
+    void allRequests_completedTwinWithoutLinkOrFiles_noCandidate() {
+        BookRequest open = sampleRequest(300);
+        ReflectionTestUtils.setField(open, "id", 1L);
+        BookRequest done = completedBook(2L, "Gitagovinda", null);
+        when(requestRepository.findAllByDeletedFalseOrderByPriorityDescRequestDateAscCreatedAtAsc())
+                .thenReturn(List.of(open));
+        when(requestRepository.findByDeletedFalseAndStatusOrderByCompletedDateDesc(
+                RequestStatus.COMPLETED)).thenReturn(List.of(done));
+
+        var result = requestService.allRequests();
+
+        assertNull(result.get(0).reuseCandidate());
+    }
+
+    @Test
+    void allRequests_completedTwinWithFilesOnly_getsCandidate() {
+        BookRequest open = sampleRequest(300);
+        ReflectionTestUtils.setField(open, "id", 1L);
+        BookRequest done = completedBook(2L, "Gitagovinda", null);
+        when(requestRepository.findAllByDeletedFalseOrderByPriorityDescRequestDateAscCreatedAtAsc())
+                .thenReturn(List.of(open));
+        when(requestRepository.findByDeletedFalseAndStatusOrderByCompletedDateDesc(
+                RequestStatus.COMPLETED)).thenReturn(List.of(done));
+        when(fileRepository.findByRequestIdInOrderByCreatedAtAsc(any()))
+                .thenReturn(List.of(
+                        new BookFile(2L, "Part 1", "https://example.com/p1.pdf")));
+
+        var result = requestService.allRequests();
+
+        assertNotNull(result.get(0).reuseCandidate());
+        assertEquals(2L, result.get(0).reuseCandidate().sourceId());
+    }
+
+    @Test
+    void reuseCompleted_copiesLinkNameFilesAndCompletes() {
+        BookRequest target = sampleRequest(300);
+        ReflectionTestUtils.setField(target, "id", 1L);
+        BookRequest source = completedBook(2L, "Gitagovinda",
+                "https://example.com/gg.pdf");
+        source.setGeneratedBookName("Gitagovinda-Telugu.pdf");
+        source.setPagesDelivered(300);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(target));
+        when(requestRepository.findById(2L)).thenReturn(Optional.of(source));
+        when(fileRepository.findByRequestIdOrderByCreatedAtAsc(2L))
+                .thenReturn(List.of(
+                        new BookFile(2L, "Part 1", "https://example.com/p1.pdf")));
+
+        var result = requestService.reuseCompleted(1L, 2L);
+
+        assertEquals("COMPLETED", result.status());
+        assertEquals("https://example.com/gg.pdf", target.getBookLink());
+        assertEquals("Gitagovinda-Telugu.pdf", target.getGeneratedBookName());
+        assertEquals(300, target.getPagesDelivered()); // auto-filled on completion
+        ArgumentCaptor<BookFile> fileCaptor = ArgumentCaptor.forClass(BookFile.class);
+        verify(fileRepository).save(fileCaptor.capture());
+        assertEquals(1L, fileCaptor.getValue().getRequestId());
+        assertEquals("Part 1", fileCaptor.getValue().getLabel());
+        assertEquals("https://example.com/p1.pdf", fileCaptor.getValue().getUrl());
+        verify(emailService).sendCompletionEmail(target);
+        ArgumentCaptor<RequestEvent> eventCaptor =
+                ArgumentCaptor.forClass(RequestEvent.class);
+        verify(eventRepository, atLeastOnce()).save(eventCaptor.capture());
+        assertTrue(eventCaptor.getAllValues().stream().anyMatch(e ->
+                "REUSED_COMPLETED".equals(e.getEventType())
+                        && "Reused completed book #2".equals(e.getDescription())));
+    }
+
+    @Test
+    void reuseCompleted_titleMismatch_rejected() {
+        BookRequest target = sampleRequest(300);
+        ReflectionTestUtils.setField(target, "id", 1L);
+        BookRequest source = completedBook(2L, "Skanda Puranam",
+                "https://example.com/sp.pdf");
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(target));
+        when(requestRepository.findById(2L)).thenReturn(Optional.of(source));
+
+        assertThrows(BadRequestException.class,
+                () -> requestService.reuseCompleted(1L, 2L));
+        assertEquals(RequestStatus.NEW, target.getStatus());
+    }
+
+    @Test
+    void reuseCompleted_sourceNotCompleted_rejected() {
+        BookRequest target = sampleRequest(300);
+        ReflectionTestUtils.setField(target, "id", 1L);
+        BookRequest source = sampleRequest(300);
+        ReflectionTestUtils.setField(source, "id", 2L);
+        source.setStatus(RequestStatus.OCR);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(target));
+        when(requestRepository.findById(2L)).thenReturn(Optional.of(source));
+
+        assertThrows(BadRequestException.class,
+                () -> requestService.reuseCompleted(1L, 2L));
+    }
+
+    @Test
+    void reuseCompleted_targetAlreadyCompleted_rejected() {
+        BookRequest target = completedBook(1L, "Gitagovinda",
+                "https://example.com/a.pdf");
+        BookRequest source = completedBook(2L, "Gitagovinda",
+                "https://example.com/b.pdf");
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(target));
+        when(requestRepository.findById(2L)).thenReturn(Optional.of(source));
+
+        assertThrows(BadRequestException.class,
+                () -> requestService.reuseCompleted(1L, 2L));
+    }
+
+    // ---- v45: auto-advance at 100% ----
+
+    @Test
+    void advanceSuggestions_listsOnlyFullPhases() {
+        BookRequest ocrFull = sampleRequest(100);
+        ReflectionTestUtils.setField(ocrFull, "id", 1L);
+        ocrFull.setStatus(RequestStatus.OCR);
+        ocrFull.setPagesOcr(100);
+        BookRequest ocrHalf = sampleRequest(100);
+        ReflectionTestUtils.setField(ocrHalf, "id", 2L);
+        ocrHalf.setStatus(RequestStatus.OCR);
+        ocrHalf.setPagesOcr(50);
+        BookRequest trFull = sampleRequest(80);
+        ReflectionTestUtils.setField(trFull, "id", 3L);
+        trFull.setStatus(RequestStatus.TRANSLATION);
+        trFull.setPagesTranslated(90); // over 100%
+        BookRequest noCount = sampleRequest(null);
+        ReflectionTestUtils.setField(noCount, "id", 4L);
+        noCount.setStatus(RequestStatus.OCR);
+        noCount.setPagesOcr(10);
+        when(requestRepository
+                .findByDeletedFalseAndStatusInOrderByPriorityDescRequestDateAscIdAsc(any()))
+                .thenReturn(List.of(ocrFull, ocrHalf, trFull, noCount));
+
+        var suggestions = requestService.advanceSuggestions();
+
+        assertEquals(2, suggestions.size());
+        assertEquals(1L, suggestions.get(0).id());
+        assertEquals("OCR", suggestions.get(0).fromStatus());
+        assertEquals("TRANSLATION", suggestions.get(0).toStatus());
+        assertEquals(100, suggestions.get(0).percent());
+        assertEquals(3L, suggestions.get(1).id());
+        assertEquals("TRANSLATION", suggestions.get(1).fromStatus());
+        assertEquals("PDF_GENERATION", suggestions.get(1).toStatus());
+        assertEquals(113, suggestions.get(1).percent()); // 90/80 = 112.5 → 113
+    }
+
+    @Test
+    void advanceRequests_advancesEligibleAndSkipsOthers() {
+        BookRequest ocrFull = sampleRequest(100);
+        ReflectionTestUtils.setField(ocrFull, "id", 1L);
+        ocrFull.setStatus(RequestStatus.OCR);
+        ocrFull.setPagesOcr(100);
+        BookRequest ocrHalf = sampleRequest(100);
+        ReflectionTestUtils.setField(ocrHalf, "id", 2L);
+        ocrHalf.setStatus(RequestStatus.OCR);
+        ocrHalf.setPagesOcr(50);
+        when(requestRepository.findById(1L)).thenReturn(Optional.of(ocrFull));
+        when(requestRepository.findById(2L)).thenReturn(Optional.of(ocrHalf));
+        when(requestRepository.findById(99L)).thenReturn(Optional.empty());
+
+        var result = requestService.advanceRequests(
+                new AdvanceRequest(List.of(1L, 2L, 99L)));
+
+        assertEquals(1, result.size());
+        assertEquals("TRANSLATION", result.get(0).status());
+        assertEquals(RequestStatus.TRANSLATION, ocrFull.getStatus());
+        assertEquals(RequestStatus.OCR, ocrHalf.getStatus()); // untouched
+        verify(emailService).sendStatusEmail(ocrFull, "OCR", "Translation");
+    }
+
+    @Test
+    void advanceRequests_emptyIds_rejected() {
+        assertThrows(BadRequestException.class,
+                () -> requestService.advanceRequests(new AdvanceRequest(List.of())));
+    }
+
+    // ---- v45: per-phase daily targets, today sums, heatmap metric ----
+
+    @Test
+    void dashboard_phaseTodaySumsAndTargets() {
+        BookRequest open = sampleRequest(600);
+        when(requestRepository.findAll()).thenReturn(List.of(open));
+        when(userRepository.findAllByOrderByCreatedAtAsc()).thenReturn(List.of(user));
+        when(requestRepository.findTop8ByDeletedFalseOrderByCreatedAtDesc())
+                .thenReturn(List.of());
+        when(settingRepository.findBySettingKey(BookRequestService.DAILY_OCR_TARGET_KEY))
+                .thenReturn(Optional.of(new AppSetting(
+                        BookRequestService.DAILY_OCR_TARGET_KEY, "150")));
+        when(settingRepository.findBySettingKey(
+                BookRequestService.DAILY_TRANSLATION_TARGET_KEY))
+                .thenReturn(Optional.of(new AppSetting(
+                        BookRequestService.DAILY_TRANSLATION_TARGET_KEY, "90")));
+        var o1 = new RequestEvent(1L, "Gitagovinda", "OCR_UPDATED",
+                "Pages OCR'd: 0 → 70");
+        var o2 = new RequestEvent(1L, "Gitagovinda", "OCR_UPDATED",
+                "Bulk update — Pages OCR'd: 70 → 50"); // correction: −20
+        var t1 = new RequestEvent(1L, "Gitagovinda", "TRANSLATION_UPDATED",
+                "Pages translated: 0 → 45");
+        when(eventRepository
+                .findByEventTypeAndCreatedAtGreaterThanEqualAndCreatedAtLessThan(
+                        eq("OCR_UPDATED"), any(), any()))
+                .thenReturn(List.of(o1, o2));
+        when(eventRepository
+                .findByEventTypeAndCreatedAtGreaterThanEqualAndCreatedAtLessThan(
+                        eq("TRANSLATION_UPDATED"), any(), any()))
+                .thenReturn(List.of(t1));
+
+        var d = requestService.dashboard();
+
+        assertEquals(50, d.pagesOcrToday()); // 70 − 20
+        assertEquals(45, d.pagesTranslatedToday());
+        assertEquals(150, d.dailyOcrTarget());
+        assertEquals(90, d.dailyTranslationTarget());
+    }
+
+    @Test
+    void phaseTargets_setPartialAndClear() {
+        when(settingRepository.findBySettingKey(BookRequestService.DAILY_OCR_TARGET_KEY))
+                .thenReturn(Optional.empty(),
+                        Optional.of(new AppSetting(
+                                BookRequestService.DAILY_OCR_TARGET_KEY, "120")));
+        when(settingRepository.findBySettingKey(
+                BookRequestService.DAILY_TRANSLATION_TARGET_KEY))
+                .thenReturn(Optional.empty());
+
+        var result = requestService.setPhaseTargets(120, null);
+
+        assertEquals(120, result.ocrPages());
+        assertNull(result.translationPages()); // untouched
+        ArgumentCaptor<AppSetting> captor = ArgumentCaptor.forClass(AppSetting.class);
+        verify(settingRepository).save(captor.capture());
+        assertEquals(BookRequestService.DAILY_OCR_TARGET_KEY,
+                captor.getValue().getSettingKey());
+        assertEquals("120", captor.getValue().getSettingValue());
+        verify(settingRepository, never()).deleteBySettingKey(any());
+    }
+
+    @Test
+    void phaseTargets_zeroClearsOne_negativeRejected() {
+        var result = requestService.setPhaseTargets(0, null);
+
+        assertNull(result.ocrPages());
+        verify(settingRepository).deleteBySettingKey(
+                BookRequestService.DAILY_OCR_TARGET_KEY);
+        assertThrows(BadRequestException.class,
+                () -> requestService.setPhaseTargets(-1, null));
+        assertThrows(BadRequestException.class,
+                () -> requestService.setPhaseTargets(null, -1));
+    }
+
+    @Test
+    void activityHeatmap_metricOcr_sumsOcrDeltas() {
+        LocalDate today = LocalDate.now(ZoneId.of("America/Chicago"));
+        var e1 = new RequestEvent(1L, "Gitagovinda", "OCR_UPDATED",
+                "Pages OCR'd: 0 → 30");
+        ReflectionTestUtils.setField(e1, "createdAt", chicagoNoon(today));
+        var e2 = new RequestEvent(1L, "Gitagovinda", "OCR_UPDATED",
+                "Pages OCR'd: 30 → 10");
+        ReflectionTestUtils.setField(e2, "createdAt", chicagoNoon(today));
+        var wrongType = pagesEvent(1L, "Pages delivered: 0 → 999", chicagoNoon(today));
+        when(eventRepository
+                .findByEventTypeAndCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtAsc(
+                        eq("OCR_UPDATED"), any(), any()))
+                .thenReturn(List.of(e1, e2, wrongType));
+
+        var days = requestService.activityHeatmap(30, "ocr");
+
+        assertEquals(30, days.size());
+        assertEquals(10, days.get(29).pages()); // 30 − 20; delivered event ignored
+    }
+
+    @Test
+    void activityHeatmap_unknownMetric_rejected() {
+        assertThrows(BadRequestException.class,
+                () -> requestService.activityHeatmap(30, "banana"));
     }
 }

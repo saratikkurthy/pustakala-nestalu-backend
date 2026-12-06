@@ -20,10 +20,13 @@ public class AdminHeatmapController {
     }
 
     /** Daily pages delivered for the last {@code days} days ending
-     *  today (default 182, clamped to 30–366), zero-filled. */
+     *  today (default 182, clamped to 30–366), zero-filled. The
+     *  optional {@code metric} picks the phase: delivered (default),
+     *  ocr or translation; anything else is rejected with 400. */
     @GetMapping("/api/admin/activity-heatmap")
     public ResponseEntity<List<HeatmapDayResponse>> activityHeatmap(
-            @RequestParam(required = false) Integer days) {
-        return ResponseEntity.ok(requestService.activityHeatmap(days));
+            @RequestParam(required = false) Integer days,
+            @RequestParam(required = false) String metric) {
+        return ResponseEntity.ok(requestService.activityHeatmap(days, metric));
     }
 }

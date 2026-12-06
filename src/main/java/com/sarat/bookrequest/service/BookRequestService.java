@@ -3,6 +3,8 @@ package com.sarat.bookrequest.service;
 import com.sarat.bookrequest.dto.ActivityEventResponse;
 import com.sarat.bookrequest.dto.AdminBookRequestResponse;
 import com.sarat.bookrequest.dto.AdminCreateBookRequestRequest;
+import com.sarat.bookrequest.dto.AdvanceRequest;
+import com.sarat.bookrequest.dto.AdvanceSuggestionResponse;
 import com.sarat.bookrequest.dto.BatchCompleteRequest;
 import com.sarat.bookrequest.dto.BookFileResponse;
 import com.sarat.bookrequest.dto.BookRequestResponse;
@@ -16,12 +18,15 @@ import com.sarat.bookrequest.dto.ImportResultResponse;
 import com.sarat.bookrequest.dto.MergeRequestsRequest;
 import com.sarat.bookrequest.dto.MergeSuggestionResponse;
 import com.sarat.bookrequest.dto.NoteResponse;
+import com.sarat.bookrequest.dto.PhaseStatResponse;
+import com.sarat.bookrequest.dto.PhaseTargetsResponse;
 import com.sarat.bookrequest.dto.PlanTodayResponse;
 import com.sarat.bookrequest.dto.ProgressPoint;
 import com.sarat.bookrequest.dto.ReassignAllRequest;
 import com.sarat.bookrequest.dto.ReassignResultResponse;
 import com.sarat.bookrequest.dto.RequestEventResponse;
 import com.sarat.bookrequest.dto.RequestSummaryResponse;
+import com.sarat.bookrequest.dto.ReuseCandidateResponse;
 import com.sarat.bookrequest.dto.StaffResponse;
 import com.sarat.bookrequest.dto.UpdateBookRequestRequest;
 import com.sarat.bookrequest.dto.UserUpdateResponse;
@@ -47,6 +52,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.DayOfWeek;
+import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.YearMonth;
@@ -77,6 +83,10 @@ public class BookRequestService {
 
     /** Setting key of the admin's daily page-delivery target. */
     static final String DAILY_TARGET_KEY = "dailyTargetPages";
+
+    /** Setting keys of the per-phase daily page targets. */
+    static final String DAILY_OCR_TARGET_KEY = "dailyOcrTargetPages";
+    static final String DAILY_TRANSLATION_TARGET_KEY = "dailyTranslationTargetPages";
 
     /** "Today" for the daily target is the admin's local day. */
     private static final ZoneId ADMIN_ZONE = ZoneId.of("America/Chicago");
@@ -348,6 +358,8 @@ public class BookRequestService {
     private AdminBookRequestResponse toAdminResponse(BookRequest request) {
         List<String> sameBook = sameBookUsersByRequestId()
                 .getOrDefault(request.getId(), List.of());
+        Map<Long, ReuseCandidateResponse> reuseCandidates =
+                reuseCandidatesByRequestId(List.of(request));
         return AdminBookRequestResponse.from(request,
                 noteRepository.countByRequestId(request.getId()),
                 progressPoints(request,
@@ -355,7 +367,8 @@ public class BookRequestService {
                 sameBook.size(),
                 sameBook,
                 assigneeName(request.getAssigneeId()),
-                filesOf(request.getId()));
+                filesOf(request.getId()),
+                request.getId() == null ? null : reuseCandidates.get(request.getId()));
     }
 
     private List<BookRequestResponse> toResponses(List<BookRequest> requests) {
@@ -380,6 +393,8 @@ public class BookRequestService {
         Map<Long, List<String>> sameBook = sameBookUsersByRequestId();
         Map<Long, String> assignees = assigneeNames(requests);
         Map<Long, List<BookFileResponse>> files = filesByRequest(requests);
+        Map<Long, ReuseCandidateResponse> reuseCandidates =
+                reuseCandidatesByRequestId(requests);
         return requests.stream()
                 .map(r -> {
                     List<String> others = sameBook.getOrDefault(r.getId(), List.of());
@@ -389,7 +404,8 @@ public class BookRequestService {
                             others.size(),
                             others,
                             r.getAssigneeId() == null ? null : assignees.get(r.getAssigneeId()),
-                            files.getOrDefault(r.getId(), List.of()));
+                            files.getOrDefault(r.getId(), List.of()),
+                            r.getId() == null ? null : reuseCandidates.get(r.getId()));
                 })
                 .toList();
     }
@@ -444,6 +460,65 @@ public class BookRequestService {
         return files.stream().collect(Collectors.groupingBy(
                 BookFile::getRequestId,
                 Collectors.mapping(BookFileResponse::from, Collectors.toList())));
+    }
+
+    /**
+     * For each open (not deleted, not merged) request, the most
+     * recently completed book with a similar title that has a book
+     * link and/or attached files to reuse — resolved in batch (one
+     * completed-books query + one files query), like sameBookCount.
+     * Requests with no candidate are absent from the map.
+     */
+    private Map<Long, ReuseCandidateResponse> reuseCandidatesByRequestId(
+            List<BookRequest> requests) {
+        boolean anyEligible = requests.stream().anyMatch(r -> !r.isDeleted()
+                && r.getMergedIntoId() == null
+                && OPEN_STATUSES.contains(r.getStatus()));
+        if (!anyEligible) {
+            return Map.of();
+        }
+        List<BookRequest> completed = requestRepository
+                .findByDeletedFalseAndStatusOrderByCompletedDateDesc(RequestStatus.COMPLETED);
+        if (completed == null || completed.isEmpty()) {
+            return Map.of();
+        }
+        // Only completed books with something to copy (a link or files)
+        // can be reused.
+        List<Long> completedIds = completed.stream().map(BookRequest::getId).toList();
+        List<BookFile> completedFiles =
+                fileRepository.findByRequestIdInOrderByCreatedAtAsc(completedIds);
+        java.util.Set<Long> idsWithFiles = completedFiles == null ? java.util.Set.of()
+                : completedFiles.stream().map(BookFile::getRequestId)
+                        .collect(Collectors.toSet());
+        List<BookRequest> sources = completed.stream()
+                .filter(s -> (s.getBookLink() != null && !s.getBookLink().isBlank())
+                        || idsWithFiles.contains(s.getId()))
+                .toList();
+        if (sources.isEmpty()) {
+            return Map.of();
+        }
+        Map<Long, ReuseCandidateResponse> result = new HashMap<>();
+        for (BookRequest r : requests) {
+            if (r.isDeleted() || r.getMergedIntoId() != null
+                    || !OPEN_STATUSES.contains(r.getStatus())) {
+                continue;
+            }
+            for (BookRequest s : sources) {
+                if (java.util.Objects.equals(s.getId(), r.getId())) {
+                    continue;
+                }
+                if (titlesSimilar(r.getBookTitle(), s.getBookTitle())) {
+                    result.put(r.getId(), new ReuseCandidateResponse(
+                            s.getId(),
+                            s.getBookTitle(),
+                            s.getUser() == null ? null : s.getUser().getDisplayName(),
+                            s.getCompletedDate(),
+                            s.getBookLink()));
+                    break;
+                }
+            }
+        }
+        return result;
     }
 
     private Map<Long, List<RequestEvent>> eventsByRequest(List<BookRequest> requests) {
@@ -563,12 +638,20 @@ public class BookRequestService {
 
     /** Sum of pages deltas over PAGES_UPDATED events (unparseable = 0). */
     static int pagesDeltaSum(List<RequestEvent> events) {
+        return pagesDeltaSum(events, "PAGES_UPDATED");
+    }
+
+    /** Sum of pages deltas over events of one type (unparseable = 0).
+     *  The "old → new" description shape is shared by PAGES_UPDATED,
+     *  OCR_UPDATED and TRANSLATION_UPDATED, so one parser serves all
+     *  three phase metrics. */
+    static int pagesDeltaSum(List<RequestEvent> events, String eventType) {
         if (events == null) {
             return 0;
         }
         int sum = 0;
         for (RequestEvent e : events) {
-            if (!"PAGES_UPDATED".equals(e.getEventType())) {
+            if (!eventType.equals(e.getEventType())) {
                 continue;
             }
             Integer delta = parsePagesDelta(e.getDescription());
@@ -593,11 +676,26 @@ public class BookRequestService {
 
     /** Pages delivered today: sum of today's PAGES_UPDATED deltas. */
     private int pagesDeliveredToday() {
+        return pagesToday("PAGES_UPDATED");
+    }
+
+    /** Pages OCR'd today: sum of today's OCR_UPDATED deltas. */
+    private int pagesOcrToday() {
+        return pagesToday("OCR_UPDATED");
+    }
+
+    /** Pages translated today: sum of today's TRANSLATION_UPDATED deltas. */
+    private int pagesTranslatedToday() {
+        return pagesToday("TRANSLATION_UPDATED");
+    }
+
+    /** Sum of today's deltas for one phase event type (Chicago day). */
+    private int pagesToday(String eventType) {
         LocalDateTime[] window = chicagoTodayWindow();
         List<RequestEvent> events = eventRepository
                 .findByEventTypeAndCreatedAtGreaterThanEqualAndCreatedAtLessThan(
-                        "PAGES_UPDATED", window[0], window[1]);
-        return pagesDeltaSum(events);
+                        eventType, window[0], window[1]);
+        return pagesDeltaSum(events, eventType);
     }
 
     /**
@@ -706,6 +804,17 @@ public class BookRequestService {
      */
     @Transactional(readOnly = true)
     public List<HeatmapDayResponse> activityHeatmap(Integer daysParam) {
+        return activityHeatmap(daysParam, null);
+    }
+
+    /**
+     * Activity heatmap for one phase metric: "delivered" (default),
+     * "ocr" or "translation" — daily sums of that phase's page-update
+     * event deltas. An unknown metric is rejected with 400.
+     */
+    @Transactional(readOnly = true)
+    public List<HeatmapDayResponse> activityHeatmap(Integer daysParam, String metric) {
+        String eventType = heatmapEventType(metric);
         int days = daysParam == null ? 182
                 : Math.max(30, Math.min(366, daysParam));
         LocalDate today = LocalDate.now(ADMIN_ZONE);
@@ -713,12 +822,12 @@ public class BookRequestService {
         LocalDateTime[] window = chicagoRangeWindow(start, today.plusDays(1));
         List<RequestEvent> events = eventRepository
                 .findByEventTypeAndCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtAsc(
-                        "PAGES_UPDATED", window[0], window[1]);
+                        eventType, window[0], window[1]);
         Map<LocalDate, Long> sums = new HashMap<>();
         if (events != null) {
             for (RequestEvent e : events) {
                 if (e.getCreatedAt() == null
-                        || !"PAGES_UPDATED".equals(e.getEventType())) {
+                        || !eventType.equals(e.getEventType())) {
                     continue;
                 }
                 Integer delta = parsePagesDelta(e.getDescription());
@@ -737,10 +846,74 @@ public class BookRequestService {
         return result;
     }
 
+    /** Event type behind a heatmap metric name (null/blank = delivered). */
+    static String heatmapEventType(String metric) {
+        if (metric == null || metric.isBlank()) {
+            return "PAGES_UPDATED";
+        }
+        return switch (metric.trim().toLowerCase()) {
+            case "delivered" -> "PAGES_UPDATED";
+            case "ocr" -> "OCR_UPDATED";
+            case "translation" -> "TRANSLATION_UPDATED";
+            default -> throw new BadRequestException(
+                    "Unknown heatmap metric \"" + metric
+                            + "\". Use delivered, ocr or translation.");
+        };
+    }
+
     /** The daily page-delivery target, or null when none is set. */
     @Transactional(readOnly = true)
     public Integer getDailyTargetPages() {
-        return settingRepository.findBySettingKey(DAILY_TARGET_KEY)
+        return getTargetPages(DAILY_TARGET_KEY);
+    }
+
+    /**
+     * Set the daily page-delivery target. pages must be ≥ 0; 0 (or
+     * null) clears the target. Returns the new target (null = cleared).
+     */
+    @Transactional
+    public Integer setDailyTargetPages(Integer pages) {
+        return setTargetPages(DAILY_TARGET_KEY, pages);
+    }
+
+    /** The daily OCR page target, or null when none is set. */
+    @Transactional(readOnly = true)
+    public Integer getDailyOcrTargetPages() {
+        return getTargetPages(DAILY_OCR_TARGET_KEY);
+    }
+
+    /** The daily translation page target, or null when none is set. */
+    @Transactional(readOnly = true)
+    public Integer getDailyTranslationTargetPages() {
+        return getTargetPages(DAILY_TRANSLATION_TARGET_KEY);
+    }
+
+    /** Both per-phase daily targets (null = unset). */
+    @Transactional(readOnly = true)
+    public PhaseTargetsResponse getPhaseTargets() {
+        return new PhaseTargetsResponse(
+                getDailyOcrTargetPages(), getDailyTranslationTargetPages());
+    }
+
+    /**
+     * Set the per-phase daily targets. Each value is applied
+     * independently: null leaves that target unchanged, 0 clears it,
+     * a positive value sets it. Returns both targets after the update.
+     */
+    @Transactional
+    public PhaseTargetsResponse setPhaseTargets(Integer ocrPages,
+                                                Integer translationPages) {
+        if (ocrPages != null) {
+            setTargetPages(DAILY_OCR_TARGET_KEY, ocrPages);
+        }
+        if (translationPages != null) {
+            setTargetPages(DAILY_TRANSLATION_TARGET_KEY, translationPages);
+        }
+        return getPhaseTargets();
+    }
+
+    private Integer getTargetPages(String key) {
+        return settingRepository.findBySettingKey(key)
                 .map(AppSetting::getSettingValue)
                 .map(v -> {
                     try {
@@ -752,24 +925,213 @@ public class BookRequestService {
                 .orElse(null);
     }
 
-    /**
-     * Set the daily page-delivery target. pages must be ≥ 0; 0 (or
-     * null) clears the target. Returns the new target (null = cleared).
-     */
-    @Transactional
-    public Integer setDailyTargetPages(Integer pages) {
+    private Integer setTargetPages(String key, Integer pages) {
         if (pages != null && pages < 0) {
             throw new BadRequestException("pages cannot be negative.");
         }
         if (pages == null || pages == 0) {
-            settingRepository.deleteBySettingKey(DAILY_TARGET_KEY);
+            settingRepository.deleteBySettingKey(key);
             return null;
         }
-        AppSetting setting = settingRepository.findBySettingKey(DAILY_TARGET_KEY)
-                .orElseGet(() -> new AppSetting(DAILY_TARGET_KEY, null));
+        AppSetting setting = settingRepository.findBySettingKey(key)
+                .orElseGet(() -> new AppSetting(key, null));
         setting.setSettingValue(String.valueOf(pages));
         settingRepository.save(setting);
         return pages;
+    }
+
+    /** The book pipeline in order (REJECTED is a terminal side-state). */
+    private static final List<RequestStatus> PIPELINE = List.of(
+            RequestStatus.NEW, RequestStatus.IN_PROGRESS, RequestStatus.OCR,
+            RequestStatus.TRANSLATION, RequestStatus.PDF_GENERATION,
+            RequestStatus.COMPLETED);
+
+    /**
+     * Phase bottleneck stats: per pipeline phase, the current book
+     * count, the average days books spend in the phase (from
+     * STATUS_CHANGED history) and — for OCR/Translation — the pages
+     * still to process there.
+     */
+    @Transactional(readOnly = true)
+    public List<PhaseStatResponse> phaseStats() {
+        List<BookRequest> all = requestRepository.findAll().stream()
+                .filter(r -> !r.isDeleted())
+                .toList();
+        List<RequestEvent> statusEvents =
+                eventRepository.findByEventTypeOrderByCreatedAtAsc("STATUS_CHANGED");
+        return buildPhaseStats(all, statusEvents, LocalDateTime.now());
+    }
+
+    /**
+     * Build the per-phase stats from requests and their STATUS_CHANGED
+     * events. Each book's phase timeline starts at its creation (in
+     * the phase its first status change came from, or NEW when there
+     * is no history); every status change closes the current phase
+     * segment and opens the next; the final segment runs to
+     * {@code now}. Averages are over distinct books that have been in
+     * the phase. Pages remaining counts only books currently in the
+     * OCR/Translation phase and excludes merged secondaries (their
+     * pages arrive with the primary's book, like pendingPages).
+     */
+    static List<PhaseStatResponse> buildPhaseStats(List<BookRequest> requests,
+                                                   List<RequestEvent> statusEvents,
+                                                   LocalDateTime now) {
+        Map<RequestStatus, Long> currentCounts = new HashMap<>();
+        Map<RequestStatus, Double> totalDays = new HashMap<>();
+        Map<RequestStatus, Long> measured = new HashMap<>();
+        Map<RequestStatus, Long> pagesRemaining = new HashMap<>();
+        for (RequestStatus s : PIPELINE) {
+            currentCounts.put(s, 0L);
+            totalDays.put(s, 0.0);
+            measured.put(s, 0L);
+            pagesRemaining.put(s, 0L);
+        }
+        Map<Long, List<RequestEvent>> eventsByRequest = new HashMap<>();
+        if (statusEvents != null) {
+            for (RequestEvent e : statusEvents) {
+                if (!"STATUS_CHANGED".equals(e.getEventType())
+                        || e.getCreatedAt() == null || e.getRequestId() == null) {
+                    continue;
+                }
+                eventsByRequest.computeIfAbsent(e.getRequestId(),
+                        k -> new ArrayList<>()).add(e);
+            }
+        }
+        if (requests != null) {
+            for (BookRequest r : requests) {
+                if (r.isDeleted()) {
+                    continue;
+                }
+                if (currentCounts.containsKey(r.getStatus())) {
+                    currentCounts.merge(r.getStatus(), 1L, Long::sum);
+                }
+                if (r.getMergedIntoId() == null
+                        && (r.getStatus() == RequestStatus.OCR
+                                || r.getStatus() == RequestStatus.TRANSLATION)) {
+                    int phasePages = r.getStatus() == RequestStatus.OCR
+                            ? r.getPagesOcr() : r.getPagesTranslated();
+                    int requested = r.getPagesRequested() == null
+                            ? 0 : r.getPagesRequested();
+                    pagesRemaining.merge(r.getStatus(),
+                            (long) Math.max(0, requested - phasePages), Long::sum);
+                }
+                LocalDateTime start = r.getCreatedAt() != null
+                        ? r.getCreatedAt() : r.getRequestDate();
+                if (start == null || r.getId() == null) {
+                    continue;
+                }
+                List<RequestEvent> bookEvents = new ArrayList<>(
+                        eventsByRequest.getOrDefault(r.getId(), List.of()));
+                bookEvents.sort(Comparator.comparing(RequestEvent::getCreatedAt));
+                // Per-book days per phase (a book may revisit a phase).
+                Map<RequestStatus, Double> bookDays = new HashMap<>();
+                RequestStatus current = null;
+                LocalDateTime entry = start;
+                boolean sawChange = false;
+                for (RequestEvent e : bookEvents) {
+                    RequestStatus[] change = parseStatusChange(e.getDescription());
+                    if (change == null || change[1] == null) {
+                        continue;
+                    }
+                    if (current == null) {
+                        // The book started in the phase this first
+                        // change came from (NEW for ordinary books,
+                        // the backfilled status for admin-created ones).
+                        current = change[0] != null ? change[0] : RequestStatus.NEW;
+                    }
+                    bookDays.merge(current, segmentDays(entry, e.getCreatedAt()),
+                            Double::sum);
+                    current = change[1];
+                    entry = e.getCreatedAt();
+                    sawChange = true;
+                }
+                if (!sawChange) {
+                    // No usable history: the book has sat in its current
+                    // status since creation.
+                    current = r.getStatus();
+                }
+                bookDays.merge(current, segmentDays(entry, now), Double::sum);
+                for (Map.Entry<RequestStatus, Double> seg : bookDays.entrySet()) {
+                    if (!totalDays.containsKey(seg.getKey())) {
+                        continue; // REJECTED is not a pipeline phase
+                    }
+                    totalDays.merge(seg.getKey(), seg.getValue(), Double::sum);
+                    measured.merge(seg.getKey(), 1L, Long::sum);
+                }
+            }
+        }
+        List<PhaseStatResponse> result = new ArrayList<>();
+        for (RequestStatus s : PIPELINE) {
+            long books = measured.getOrDefault(s, 0L);
+            Double avg = books == 0 ? null
+                    : Math.round(totalDays.getOrDefault(s, 0.0) / books * 10.0) / 10.0;
+            result.add(new PhaseStatResponse(
+                    s.name(),
+                    currentCounts.getOrDefault(s, 0L),
+                    avg,
+                    books,
+                    pagesRemaining.getOrDefault(s, 0L)));
+        }
+        return result;
+    }
+
+    /** Fractional days between two timestamps, never negative. */
+    private static double segmentDays(LocalDateTime from, LocalDateTime to) {
+        if (from == null || to == null || !to.isAfter(from)) {
+            return 0.0;
+        }
+        return Duration.between(from, to).toMinutes() / 1440.0;
+    }
+
+    /**
+     * Parse a STATUS_CHANGED description into [oldStatus, newStatus]
+     * (either may be null when unparseable). Handles the plain form
+     * ("Status: OCR → Translation"), the bulk form ("Bulk update —
+     * Status: ...") and the merged-completion form ("Status: OCR →
+     * Completed (merged into \"...\")"). Returns null when the text
+     * is not a status change at all.
+     */
+    static RequestStatus[] parseStatusChange(String description) {
+        if (description == null) {
+            return null;
+        }
+        int marker = description.indexOf("Status: ");
+        if (marker < 0) {
+            return null;
+        }
+        String rest = description.substring(marker + "Status: ".length());
+        int arrow = rest.indexOf('→');
+        if (arrow < 0) {
+            return null;
+        }
+        RequestStatus oldStatus = parseStatusLabel(rest.substring(0, arrow).trim());
+        String newText = rest.substring(arrow + 1).trim();
+        int mergedSuffix = newText.indexOf(" (merged into");
+        if (mergedSuffix >= 0) {
+            newText = newText.substring(0, mergedSuffix).trim();
+        }
+        RequestStatus newStatus = parseStatusLabel(newText);
+        if (oldStatus == null && newStatus == null) {
+            return null;
+        }
+        return new RequestStatus[]{oldStatus, newStatus};
+    }
+
+    /** Inverse of {@link #label(RequestStatus)}; null when unknown. */
+    static RequestStatus parseStatusLabel(String text) {
+        if (text == null) {
+            return null;
+        }
+        return switch (text.trim()) {
+            case "New" -> RequestStatus.NEW;
+            case "In Progress" -> RequestStatus.IN_PROGRESS;
+            case "OCR" -> RequestStatus.OCR;
+            case "Translation" -> RequestStatus.TRANSLATION;
+            case "PDF Generation" -> RequestStatus.PDF_GENERATION;
+            case "Rejected" -> RequestStatus.REJECTED;
+            case "Completed" -> RequestStatus.COMPLETED;
+            default -> null;
+        };
     }
 
     private static String preview(String text) {
@@ -1209,7 +1571,11 @@ public class BookRequestService {
                 countStatus(scoped, RequestStatus.TRANSLATION),
                 countStatus(scoped, RequestStatus.PDF_GENERATION),
                 totalPagesOcr,
-                totalPagesTranslated);
+                totalPagesTranslated,
+                pagesOcrToday(),
+                pagesTranslatedToday(),
+                getDailyOcrTargetPages(),
+                getDailyTranslationTargetPages());
     }
 
     /** True when the request's request date falls in [from, to]
@@ -1547,6 +1913,130 @@ public class BookRequestService {
                         "Generated book name set to \"" + generatedBookName + "\"");
             }
             result.add(completed);
+        }
+        return result;
+    }
+
+    /**
+     * Complete an open request by reusing an already-completed book
+     * for the same title: copy the source's book link, generated book
+     * name and attached files, then run the normal completion path
+     * (auto-filled pages, completed date, completion email to the
+     * requester, merge propagation). The titles must match under the
+     * same fuzzy rule as merge suggestions.
+     */
+    @Transactional
+    public AdminBookRequestResponse reuseCompleted(Long id, Long sourceId) {
+        BookRequest target = getRequest(id);
+        BookRequest source = getRequest(sourceId);
+        if (target.isDeleted() || !OPEN_STATUSES.contains(target.getStatus())) {
+            throw new BadRequestException(
+                    "Only open requests can reuse a completed book.");
+        }
+        if (target.getMergedIntoId() != null) {
+            throw new BadRequestException(
+                    "A merged request cannot reuse a completed book; "
+                            + "it completes with its primary.");
+        }
+        if (source.isDeleted() || source.getStatus() != RequestStatus.COMPLETED) {
+            throw new BadRequestException("The source book must be completed.");
+        }
+        if (!titlesSimilar(target.getBookTitle(), source.getBookTitle())) {
+            throw new BadRequestException(
+                    "\"" + source.getBookTitle() + "\" does not match \""
+                            + target.getBookTitle()
+                            + "\". Only the same book can be reused.");
+        }
+        // Copy only what the source actually has, so a files-only
+        // source never wipes a link the admin already set.
+        if (source.getBookLink() != null && !source.getBookLink().isBlank()) {
+            target.setBookLink(source.getBookLink());
+        }
+        if (source.getGeneratedBookName() != null
+                && !source.getGeneratedBookName().isBlank()) {
+            target.setGeneratedBookName(source.getGeneratedBookName());
+        }
+        List<BookFile> sourceFiles =
+                fileRepository.findByRequestIdOrderByCreatedAtAsc(source.getId());
+        if (sourceFiles != null) {
+            for (BookFile file : sourceFiles) {
+                fileRepository.save(
+                        new BookFile(target.getId(), file.getLabel(), file.getUrl()));
+            }
+        }
+        AdminBookRequestResponse completed =
+                applyStatusChange(target, RequestStatus.COMPLETED);
+        logEvent(target, "REUSED_COMPLETED",
+                "Reused completed book #" + source.getId());
+        return completed;
+    }
+
+    /** Next pipeline phase when the book's current phase is 100%
+     *  done (OCR → Translation, Translation → PDF Generation), else
+     *  null. Books without a requested page count never qualify. */
+    private static RequestStatus nextPhaseIfReady(BookRequest r) {
+        Integer requested = r.getPagesRequested();
+        if (requested == null || requested <= 0) {
+            return null;
+        }
+        if (r.getStatus() == RequestStatus.OCR && r.getPagesOcr() >= requested) {
+            return RequestStatus.TRANSLATION;
+        }
+        if (r.getStatus() == RequestStatus.TRANSLATION
+                && r.getPagesTranslated() >= requested) {
+            return RequestStatus.PDF_GENERATION;
+        }
+        return null;
+    }
+
+    /**
+     * Books ready to advance: OCR books with every page OCR'd and
+     * Translation books with every page translated, in queue order.
+     */
+    @Transactional(readOnly = true)
+    public List<AdvanceSuggestionResponse> advanceSuggestions() {
+        List<AdvanceSuggestionResponse> result = new ArrayList<>();
+        for (BookRequest r : openQueue()) {
+            RequestStatus next = nextPhaseIfReady(r);
+            if (next == null) {
+                continue;
+            }
+            int phasePages = r.getStatus() == RequestStatus.OCR
+                    ? r.getPagesOcr() : r.getPagesTranslated();
+            int percent = (int) Math.round(phasePages * 100.0 / r.getPagesRequested());
+            result.add(new AdvanceSuggestionResponse(
+                    r.getId(), r.getBookTitle(), r.getStatus().name(),
+                    next.name(), percent));
+        }
+        return result;
+    }
+
+    /**
+     * Advance the given books to their next phase (server-computed
+     * per book) through the normal status-change path. Unknown ids
+     * and books that are not eligible (phase not 100% done, deleted
+     * or merged) are skipped. Returns the advanced books.
+     */
+    @Transactional
+    public List<AdminBookRequestResponse> advanceRequests(AdvanceRequest dto) {
+        if (dto.ids() == null || dto.ids().isEmpty()) {
+            throw new BadRequestException("ids must not be empty.");
+        }
+        List<AdminBookRequestResponse> result = new ArrayList<>();
+        for (Long id : dto.ids()) {
+            var found = requestRepository.findById(id);
+            if (found.isEmpty()) {
+                continue;
+            }
+            BookRequest request = found.get();
+            if (request.isDeleted() || request.getMergedIntoId() != null) {
+                continue;
+            }
+            RequestStatus next = nextPhaseIfReady(request);
+            if (next == null) {
+                continue;
+            }
+            result.add(applyStatusChange(request, next));
         }
         return result;
     }

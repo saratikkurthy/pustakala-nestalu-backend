@@ -2,6 +2,8 @@ package com.sarat.bookrequest.controller;
 
 import com.sarat.bookrequest.dto.AdminBookRequestResponse;
 import com.sarat.bookrequest.dto.AdminCreateBookRequestRequest;
+import com.sarat.bookrequest.dto.AdvanceRequest;
+import com.sarat.bookrequest.dto.AdvanceSuggestionResponse;
 import com.sarat.bookrequest.dto.AssignRequest;
 import com.sarat.bookrequest.dto.BatchCompleteRequest;
 import com.sarat.bookrequest.dto.BookFileResponse;
@@ -25,6 +27,7 @@ import com.sarat.bookrequest.dto.ReassignAllRequest;
 import com.sarat.bookrequest.dto.ReassignRequest;
 import com.sarat.bookrequest.dto.ReassignResultResponse;
 import com.sarat.bookrequest.dto.RequestEventResponse;
+import com.sarat.bookrequest.dto.ReuseCompletedRequest;
 import com.sarat.bookrequest.dto.StatusRequest;
 import com.sarat.bookrequest.dto.UpdateBookRequestRequest;
 import com.sarat.bookrequest.model.AppUser;
@@ -234,6 +237,35 @@ public class AdminRequestController {
     @GetMapping("/merge-suggestions")
     public ResponseEntity<List<MergeSuggestionResponse>> mergeSuggestions() {
         return ResponseEntity.ok(requestService.mergeSuggestions());
+    }
+
+    /**
+     * Complete an open request by reusing an already-completed book
+     * for the same title: copies its link, generated book name and
+     * files, then completes through the normal path (email included).
+     */
+    @PostMapping("/{id}/reuse-completed")
+    public ResponseEntity<AdminBookRequestResponse> reuseCompleted(
+            @PathVariable Long id, @Valid @RequestBody ReuseCompletedRequest request) {
+        return ResponseEntity.ok(
+                requestService.reuseCompleted(id, request.sourceId()));
+    }
+
+    /** Books whose current phase is 100% done, ready to advance. */
+    @GetMapping("/advance-suggestions")
+    public ResponseEntity<List<AdvanceSuggestionResponse>> advanceSuggestions() {
+        return ResponseEntity.ok(requestService.advanceSuggestions());
+    }
+
+    /**
+     * Advance books to their next phase (OCR → Translation,
+     * Translation → PDF Generation). The server computes each book's
+     * target phase; ineligible books and unknown ids are skipped.
+     */
+    @PostMapping("/advance")
+    public ResponseEntity<List<AdminBookRequestResponse>> advanceRequests(
+            @Valid @RequestBody AdvanceRequest request) {
+        return ResponseEntity.ok(requestService.advanceRequests(request));
     }
 
     /** Delete a request (e.g. a duplicate entry) — soft delete to recycle bin. */

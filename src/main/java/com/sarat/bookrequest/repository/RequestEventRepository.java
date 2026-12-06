@@ -25,4 +25,8 @@ public interface RequestEventRepository extends JpaRepository<RequestEvent, Long
      *  used for the activity heatmap and the weekly KPI trends. */
     List<RequestEvent> findByEventTypeAndCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtAsc(
             String eventType, LocalDateTime from, LocalDateTime to);
+
+    /** All events of one type, oldest first — used for the phase
+     *  bottleneck stats (STATUS_CHANGED history). */
+    List<RequestEvent> findByEventTypeOrderByCreatedAtAsc(String eventType);
 }

@@ -40,7 +40,8 @@ public record AdminBookRequestResponse(
         String assigneeName,
         List<BookFileResponse> files,
         int pagesOcr,
-        int pagesTranslated
+        int pagesTranslated,
+        ReuseCandidateResponse reuseCandidate
 ) {
     public static AdminBookRequestResponse from(BookRequest request) {
         return from(request, 0, List.of());
@@ -65,6 +66,17 @@ public record AdminBookRequestResponse(
                                                 List<String> sameBookUsers,
                                                 String assigneeName,
                                                 List<BookFileResponse> files) {
+        return from(request, noteCount, progressPoints, sameBookCount, sameBookUsers,
+                assigneeName, files, null);
+    }
+
+    public static AdminBookRequestResponse from(BookRequest request, long noteCount,
+                                                List<ProgressPoint> progressPoints,
+                                                int sameBookCount,
+                                                List<String> sameBookUsers,
+                                                String assigneeName,
+                                                List<BookFileResponse> files,
+                                                ReuseCandidateResponse reuseCandidate) {
         return new AdminBookRequestResponse(
                 request.getId(),
                 request.getUser().getId(),
@@ -99,7 +111,8 @@ public record AdminBookRequestResponse(
                 assigneeName,
                 files == null ? List.of() : files,
                 request.getPagesOcr(),
-                request.getPagesTranslated()
+                request.getPagesTranslated(),
+                reuseCandidate
         );
     }
 }

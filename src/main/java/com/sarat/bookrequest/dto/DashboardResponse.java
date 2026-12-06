@@ -42,7 +42,11 @@ public record DashboardResponse(
         long translation,
         long pdfGeneration,
         long totalPagesOcr,
-        long totalPagesTranslated
+        long totalPagesTranslated,
+        int pagesOcrToday,
+        int pagesTranslatedToday,
+        Integer dailyOcrTarget,
+        Integer dailyTranslationTarget
 ) {
     /** Pre-forecast constructor kept for older call sites and tests. */
     public DashboardResponse(
@@ -79,7 +83,7 @@ public record DashboardResponse(
                 monthlyPages, avgCompletionDays, pendingPages, oldestPending,
                 overdueCount, overdueRequests, dueThisWeek, updatedToday,
                 staleCount, staleRequests, categoryCounts, languageCounts,
-                null, null, 0, null, null, null, 0, 0, 0, 0);
+                null, null, 0, null, null, null, 0, 0, 0, 0, 0, 0, null, null);
     }
 
     /** Pre-daily-target constructor kept for older call sites and tests. */
@@ -118,7 +122,7 @@ public record DashboardResponse(
                 monthlyPages, avgCompletionDays, pendingPages, oldestPending,
                 overdueCount, overdueRequests, dueThisWeek, updatedToday,
                 staleCount, staleRequests, categoryCounts, languageCounts,
-                forecast, null, 0, null, null, null, 0, 0, 0, 0);
+                forecast, null, 0, null, null, null, 0, 0, 0, 0, 0, 0, null, null);
     }
 
     /** Pre-range/trends constructor kept for older call sites and tests. */
@@ -160,7 +164,7 @@ public record DashboardResponse(
                 overdueCount, overdueRequests, dueThisWeek, updatedToday,
                 staleCount, staleRequests, categoryCounts, languageCounts,
                 forecast, dailyTargetPages, pagesDeliveredToday, null, null, null,
-                0, 0, 0, 0);
+                0, 0, 0, 0, 0, 0, null, null);
     }
 
     /**

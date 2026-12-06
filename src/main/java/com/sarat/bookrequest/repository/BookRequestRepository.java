@@ -45,4 +45,8 @@ public interface BookRequestRepository extends JpaRepository<BookRequest, Long> 
 
     /** Requests merged into the given primary request. */
     List<BookRequest> findByMergedIntoId(Long mergedIntoId);
+
+    /** Requests in one status (e.g. COMPLETED reuse candidates),
+     *  most recently completed first. */
+    List<BookRequest> findByDeletedFalseAndStatusOrderByCompletedDateDesc(RequestStatus status);
 }
